@@ -129,17 +129,16 @@ white noise, 1 kHz tone, chirp, silence):
 
 | Output              | mean abs | max abs | cosine (min / mean) |
 |---------------------|---------:|--------:|--------------------:|
-| `spectrogram`       |  2.8e-3  | 0.26    | 0.9995 / 0.9999     |
-| `spatial_embedding` |  9.7e-3  | 1.09    | 0.9834 / 0.9958     |
-| `embedding`         |  2.0e-3  | 0.036   | 0.9964 / 0.9991     |
+| `spectrogram`       |  5.6e-6  | 2.6e-4  | 1.000000 / 1.000000 |
+| `spatial_embedding` |  1.5e-4  | 1.3e-2  | 0.999999 / 1.000000 |
+| `embedding`         |  4.8e-5  | 4.3e-4  | 0.999999 / 1.000000 |
 
-The default tolerances (`--mean-abs-tol 0.01 --max-abs-tol 2.0
---cosine-tol 0.98`) PASS on all three tensors. The residual diff is
-dominated by frontend boundary handling — the exported v2 SavedModel's
-`spectrogram` op does not bit-match either pure `jsp.signal.stft` or
-`tf.signal.stft` (likely an XLA compilation artifact), so `torch.stft` is
-within ~3 % of it. The encoder's embedding ends up at cosine > 0.999,
-which is more than enough headroom for fine-tuning.
+The default tolerances (`--mean-abs-tol 1e-3 --max-abs-tol 2e-2
+--cosine-tol 0.9999`) PASS on all three tensors. The frontend reproduces
+the SavedModel's `spectrogram` op to float32-rounding precision; the
+spatial map's max-abs of ~0.013 is accumulated rounding through the
+33-layer CNN. Embedding cosine min is 1.0 to six decimals — effectively
+identical to running the original TF SavedModel.
 
 ## What `convert_checkpoint.py` actually does
 
@@ -206,11 +205,27 @@ In the order they were caught:
    `chirp/train_tests/pipeline_test.py:332` but not on the dataclass default.
 4. **Depthwise kernel layout** in the converter — Flax convention rather than
    TF Keras's (see above).
-5. **STFT framing**. The exported v2 SavedModel's `spectrogram` op doesn't
-   bit-match either `jsp.signal.stft` (mean diff ≈ 0.036) or
-   `tf.signal.stft` with the same scaling. `torch.stft` with extra right-pad
-   to make frame counts align happens to match the SavedModel best
-   (mean diff ≈ 0.003). We use that and document the residual.
+5. **STFT framing — three things wrong at once**. Reading chirp's Python
+   source (`jsp.signal.stft(..., boundary='zeros')`) and porting it
+   naively lands you on the wrong framing. The compiled SavedModel
+   doesn't bit-match what the source code says: `jax_export` traces the
+   JAX into a `stablehlo.convolution(audio, identity_640x1x640)
+   stride=320 pad=[[160,160]]` that frames the audio differently from
+   any standard STFT formulation. Found by disassembling the
+   `XlaCallModule` payload to StableHLO MLIR. Three differences from
+   the obvious port, all needed together:
+   - **Padding `[160, 160]`** each side (= `(kernel_size − stride) / 2`),
+     not `kernel_size // 2 = 320`. This is by far the biggest single
+     source of error — it offsets every frame by ~160 samples.
+   - **Symmetric Hann** (divisor `N−1`), not periodic Hann (divisor `N`).
+     PyTorch: `torch.hann_window(N, periodic=False)`.
+   - **Conv-style framing** (`unfold` + per-frame `rfft`), not
+     `torch.stft`. Even with matching padding and window, `torch.stft`
+     rounds slightly differently from the unfold+rfft path the
+     XLA-compiled graph uses.
+
+   Any two of the three leave residual max-abs around 0.02–0.3; all
+   three together hit 2.6e-4 (float32 rounding).
 6. **Block activation function**. The open-source chirp code's default
    `OpSet.activation = nn.relu` for MBConv blocks, but switching the timm
    model from SiLU to ReLU made the embedding cosine drop from ~0.7 to ~0.08,

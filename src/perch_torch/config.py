@@ -48,14 +48,11 @@ class FrontendConfig:
 
     @property
     def num_frames(self) -> int:
-        # scipy stft with boundary='zeros' + truncate-last when len%hop==0
-        # Pads by kernel_size//2 each side, framed at hop=stride, then drops
-        # final frame when input_length % stride == 0.
-        t = self.num_samples
-        frames = t // self.stride + 1
-        if t % self.stride == 0:
-            frames -= 1
-        return frames
+        # Conv-style framing with (kernel_size - stride)/2 zero-pad each side.
+        # Output count: (N + 2P - K) / S + 1.  For Perch v2 this is exactly
+        # (160000 + 320 - 640)/320 + 1 = 500.
+        pad = (self.kernel_size - self.stride) // 2
+        return (self.num_samples + 2 * pad - self.kernel_size) // self.stride + 1
 
 
 @dataclass(frozen=True)

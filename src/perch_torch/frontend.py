@@ -1,21 +1,23 @@
 """PyTorch port of Perch's mel-spectrogram frontend.
 
-Faithfully matches `chirp/models/frontend.py::MelSpectrogram` with
-`LogScalingConfig`, which is what Perch v1 and v2 use.
+Matches the v2 SavedModel's StableHLO graph: conv-based framing with
+(kernel_size - stride)/2 padding each side, symmetric Hann window
+(`torch.hann_window(N, periodic=False)`, divisor N-1), zero-pad each
+frame to n_fft, rfft.  This reproduces the SavedModel's spectrogram to
+mean abs ~6e-6 / max abs ~3e-4 / cosine 1.0.
 
 Pipeline (raw audio -> log-mel):
-  1. Manually pad audio with kernel_size//2 zeros on each side (matches
-     scipy.signal.stft boundary='zeros').
-  2. Frame + Hann-window + n_fft-point FFT via torch.stft(center=False).
-  3. Multiply STFT output by 1/sum(window) to match scipy
-     scaling='spectrum' (the default jax.scipy.signal.stft path that
-     Perch uses).
-  4. Optionally drop the trailing frame when num_samples % stride == 0
-     (matches Perch behaviour, line 257 of chirp/models/frontend.py).
-  5. magnitude = |stft| ** power (power=1.0 for Perch -> energy spec).
-  6. Multiply by HTK mel weight matrix (port of
+  1. Pad audio with (kernel_size - stride)//2 zeros each side (160 for
+     Perch's k=640/s=320).  This gives exactly num_frames frames out.
+  2. Unfold into (B, T, kernel_size) frames at hop=stride.
+  3. Multiply by symmetric Hann (divisor N-1).
+  4. Zero-pad each frame to n_fft on the right.
+  5. rfft -> (B, T, n_fft//2 + 1) complex.
+  6. magnitude = |stft| ** power (power=1.0 for Perch).
+  7. Multiply by 1/sum(window) (scipy 'spectrum' scaling).
+  8. mel = mags @ HTK mel matrix (port of
      tf.signal.linear_to_mel_weight_matrix).
-  7. log_scale: scalar * log(max(x, floor) + offset).
+  9. log_scale: scalar * log(max(x, floor) + offset).
 
 Output shape: (B, 1, num_frames, n_mels) -- NCHW for the EfficientNet,
 matching Perch's `jnp.expand_dims(spectrogram, axis=-1)` then a NHWC->NCHW
@@ -92,8 +94,10 @@ class MelSpectrogramFrontend(nn.Module):
         super().__init__()
         self.cfg = cfg or FrontendConfig()
 
-        # Periodic Hann (== scipy's get_window("hann", N) with fftbins=True).
-        window = torch.hann_window(self.cfg.kernel_size, periodic=True)
+        # Symmetric Hann (divisor N-1) -- matches the SavedModel's StableHLO
+        # which uses 0.5*(1 - cos(2*pi*i / (N-1))).  PyTorch's periodic=False
+        # produces exactly that.
+        window = torch.hann_window(self.cfg.kernel_size, periodic=False)
         # scipy.signal.stft default scaling='spectrum' divides by sum(window).
         win_sum = window.sum().clamp_min(torch.finfo(window.dtype).eps)
         self.register_buffer("window", window, persistent=False)
@@ -119,53 +123,29 @@ class MelSpectrogramFrontend(nn.Module):
         """audio: (..., samples) float tensor.  Returns (..., 1, T, F)."""
         if audio.ndim < 1:
             raise ValueError(f"audio must have >=1 dim, got shape {audio.shape}")
-        # Flatten leading dims so torch.stft sees a (B, T) tensor.
         lead_shape = audio.shape[:-1]
         flat = audio.reshape(-1, audio.shape[-1]).to(self.window.dtype)
-        n = flat.shape[-1]
 
-        # Match scipy.signal.stft(boundary='zeros') by padding kernel_size//2
-        # zeros on each side.  We also pad an extra ``n_fft - kernel_size``
-        # zeros on the right because torch.stft counts frames using ``n_fft``
-        # rather than ``win_length`` and would otherwise be short by 2 frames
-        # for the Perch (win=640, hop=320, n_fft=1024) config.
-        #
-        # NOTE: a pure scipy-style framing using ``unfold + rfft`` produces
-        # the "textbook correct" STFT but empirically matches the Perch v2
-        # SavedModel's exported ``spectrogram`` output WORSE than torch.stft
-        # does.  Best guess: the SavedModel's STFT compiled through XLA
-        # processes boundary frames slightly differently from pure
-        # ``jsp.signal.stft``.  torch.stft + extra-right-zero-padding ends
-        # up closer to whatever the SavedModel actually evaluates.
-        left_pad = self.cfg.kernel_size // 2
-        right_pad = left_pad + (self.cfg.n_fft - self.cfg.kernel_size)
-        padded = nn.functional.pad(flat, (left_pad, right_pad))
-        stft = torch.stft(
-            padded,
-            n_fft=self.cfg.n_fft,
-            hop_length=self.cfg.stride,
-            win_length=self.cfg.kernel_size,
-            window=self.window,
-            center=False,
-            return_complex=True,
-        )
-        stft = stft * self.window_scale            # scipy 'spectrum' scaling
-        if n % self.cfg.stride == 0:
-            stft = stft[..., :-1]                  # match Perch's drop-trailing
-        spec = stft.transpose(-1, -2)              # (B, F, T) -> (B, T, F)
+        # (kernel_size - stride)/2 each side -- gives exactly num_frames out
+        # under conv-style framing (output = (N + 2P - K)/S + 1).
+        pad = (self.cfg.kernel_size - self.cfg.stride) // 2
+        padded = nn.functional.pad(flat, (pad, pad))
+        frames = padded.unsqueeze(1).unfold(-1, self.cfg.kernel_size, self.cfg.stride).squeeze(1)
+        frames = frames * self.window
+        if self.cfg.n_fft > self.cfg.kernel_size:
+            frames = nn.functional.pad(frames, (0, self.cfg.n_fft - self.cfg.kernel_size))
+        stft = torch.fft.rfft(frames, n=self.cfg.n_fft)  # (B, T, F_bins)
 
-        # |stft|^power.  Perch uses power=1.0 -> just |stft|.
         if self.cfg.power == 1.0:
-            mags = spec.abs()
+            mags = stft.abs()
         elif self.cfg.power == 2.0:
-            mags = spec.real.pow(2) + spec.imag.pow(2)
+            mags = stft.real.pow(2) + stft.imag.pow(2)
         else:
-            mags = spec.abs().pow(self.cfg.power)
+            mags = stft.abs().pow(self.cfg.power)
 
-        # Already (B, T, F_bins) -- no transpose needed.
-        mel = mags @ self.mel_matrix  # (B, T, n_mels)
+        mags = mags * self.window_scale            # scipy 'spectrum' scaling
+        mel = mags @ self.mel_matrix               # (B, T, n_mels)
 
-        # log_scale: scalar * log(max(x, floor) + offset).
         mel = mel.clamp_min(self.cfg.log_floor) + self.cfg.log_offset
         mel = self.cfg.log_scalar * torch.log(mel)
 

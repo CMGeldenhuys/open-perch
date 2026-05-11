@@ -200,13 +200,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tf-path", required=True, help="Path to TF SavedModel directory.")
     p.add_argument("--pt-weights", required=True, help="Path to converted .pt file.")
     p.add_argument("--audio", help="Optional .wav to include alongside synthetic clips.")
-    # Defaults chosen against the Perch v2 SavedModel: the embedding output
-    # matches to cosine > 0.999, but the spectrogram has a residual XLA
-    # compilation artifact at frame boundaries that the comparator widens to
-    # mean=0.003, max=0.26 (see README for the table).
-    p.add_argument("--mean-abs-tol", type=float, default=1e-2)
-    p.add_argument("--max-abs-tol", type=float, default=2.0)
-    p.add_argument("--cosine-tol", type=float, default=0.98)
+    # The spectrogram + embedding match the SavedModel to float32-rounding
+    # precision; the spatial map accumulates ~0.013 max-abs through the
+    # 33-layer CNN.  Tolerances sized to pass all three layers with headroom.
+    p.add_argument("--mean-abs-tol", type=float, default=1e-3)
+    p.add_argument("--max-abs-tol", type=float, default=2e-2)
+    p.add_argument("--cosine-tol", type=float, default=0.9999)
     p.add_argument("--device", default="cpu")
     args = p.parse_args(argv)
 
