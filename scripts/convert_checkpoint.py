@@ -1,0 +1,456 @@
+#!/usr/bin/env python
+"""Convert a Perch TF SavedModel to a perch-torch PyTorch state_dict.
+
+The Perch v2 export ships with fully semantic variable names of the form
+``params.embedding_model.backbone.{Module}.{Submodule}.{leaf}``, so we map
+Perch -> timm by name rather than by topological order.
+
+Perch backbone modules
+----------------------
+
+* ``Stem_0.Conv_0.kernel``        -> ``conv_stem.weight``
+* ``Stem_0.BatchNorm_0.{scale,bias,mean,var}`` -> ``bn1.{weight,bias,mean,var}``
+* ``Head_0.Conv_0.kernel``        -> ``conv_head.weight``
+* ``Head_0.BatchNorm_0.{...}``    -> ``bn2.{...}``
+* ``MBConv_n.{...}``              -> ``blocks.<stage>.<idx>.{...}``
+
+The mapping between flat ``MBConv_n`` indices and ``(stage, idx)`` is derived
+from the per-stage block count list, which depends on the EfficientNet depth
+multiplier:
+
+  * B1 (depth 1.1): [2, 3, 3, 4, 4, 5, 2] = 23 blocks
+  * B3 (depth 1.4): [2, 3, 3, 5, 5, 6, 2] = 26 blocks
+
+The first stage uses timm's ``DepthwiseSeparableConv``, which has no expand
+layer and uses ``conv_pw`` as the project conv with ``bn2`` after it.  All
+later stages use ``InvertedResidual`` (expand + depthwise + project + bn3).
+
+Tensor layouts
+--------------
+
+* 4-D conv kernel:  TF (H,W,Cin,Cout) -> PT (Cout,Cin,H,W) via permute(3,2,0,1)
+* Depthwise conv:   TF (H,W,Cin,1)    -> PT (Cin,1,H,W)    via permute(2,3,0,1)
+* SE Dense kernel:  TF (Cin,Cout)     -> PT (Cout,Cin,1,1) via .T + unsqueeze x2
+* BN scale/bias/mean/var:  identity copy
+* SE bias:                 identity copy
+
+Usage::
+
+    python scripts/convert_checkpoint.py \\
+        --version v2 --source hf --out perch_v2.pt
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import torch
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from perch_torch.config import PerchConfig, PerchVersion, perch_config  # noqa: E402
+from perch_torch.model import PerchModel  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Source resolution
+# ---------------------------------------------------------------------------
+
+
+def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path:
+    if source == "local":
+        if path is None:
+            raise SystemExit("--source local requires --path")
+        return Path(path)
+
+    if source == "hf":
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError as e:
+            raise SystemExit(
+                "huggingface_hub not installed.  `uv pip install perch-torch[conversion]`."
+            ) from e
+        repo_id = path or "cgeorgiaw/Perch"
+        return Path(snapshot_download(repo_id=repo_id))
+
+    if source == "kaggle":
+        try:
+            import kagglehub
+        except ImportError as e:
+            raise SystemExit(
+                "kagglehub not installed.  `uv pip install perch-torch[conversion]`."
+            ) from e
+        slug = path or (
+            "google/bird-vocalization-classifier/tensorFlow2/perch_v2"
+            if version == "v2"
+            else "google/bird-vocalization-classifier/tensorFlow2/perch_v1"
+        )
+        return Path(kagglehub.model_download(slug))
+
+    raise SystemExit(f"Unknown --source: {source!r}")
+
+
+# ---------------------------------------------------------------------------
+# TF variable loading & parsing
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ParsedVar:
+    collection: str          # "params" | "batch_stats"
+    module: str              # e.g. "Stem_0.Conv_0" | "MBConv_3.DepthwiseConv" | "Head_0.BatchNorm_0"
+    leaf: str                # "kernel" | "scale" | "bias" | "mean" | "var"
+    shape: tuple[int, ...]
+    value: Any               # numpy.ndarray
+
+
+_BACKBONE_RE = re.compile(
+    r"^(?P<col>params|batch_stats)\.embedding_model\.backbone\."
+    r"(?P<module>.+?)\."
+    r"(?P<leaf>[A-Za-z_]+)$"
+)
+
+
+def load_tf_variables(savedmodel_dir: Path) -> list[ParsedVar]:
+    try:
+        import tensorflow as tf
+    except ImportError as e:
+        raise SystemExit(
+            "tensorflow not installed.  `uv pip install perch-torch[conversion]`."
+        ) from e
+
+    print(f"[tf] loading SavedModel from {savedmodel_dir}", flush=True)
+    obj = tf.saved_model.load(str(savedmodel_dir))
+    if "serving_default" not in obj.signatures:
+        raise SystemExit(
+            f"SavedModel has no 'serving_default' signature; got {list(obj.signatures)}"
+        )
+    sig = obj.signatures["serving_default"]
+    raw_vars = list(sig.variables)
+    print(f"[tf] {len(raw_vars)} signature variables", flush=True)
+
+    parsed: list[ParsedVar] = []
+    for v in raw_vars:
+        name = v.name.split(":")[0]
+        m = _BACKBONE_RE.match(name)
+        if not m:
+            # Classification head / prototypes / scalar step counters.
+            continue
+        shape = tuple(int(d) for d in v.shape)
+        parsed.append(
+            ParsedVar(
+                collection=m["col"],
+                module=m["module"],
+                leaf=m["leaf"],
+                shape=shape,
+                value=v.numpy(),
+            )
+        )
+    return parsed
+
+
+# ---------------------------------------------------------------------------
+# MBConv index -> (stage, block_in_stage) layout
+# ---------------------------------------------------------------------------
+
+
+# Base EfficientNet repeats (without depth multiplier).  These are the same
+# across all variants; the depth multiplier inflates each entry then rounds up.
+_BASE_REPEATS = (1, 2, 2, 3, 3, 4, 1)
+
+
+def _stage_repeats(depth_mult: float) -> list[int]:
+    return [int(math.ceil(r * depth_mult)) for r in _BASE_REPEATS]
+
+
+def _depth_mult_for(version: PerchVersion) -> float:
+    if version == "v1":
+        return 1.1   # tf_efficientnet_b1
+    if version == "v2":
+        return 1.4   # tf_efficientnet_b3
+    raise ValueError(version)
+
+
+def build_mbconv_index(version: PerchVersion) -> list[tuple[int, int]]:
+    """Return a list mapping ``MBConv_n`` -> ``(stage, idx_in_stage)``."""
+    out: list[tuple[int, int]] = []
+    for stage_idx, r in enumerate(_stage_repeats(_depth_mult_for(version))):
+        for j in range(r):
+            out.append((stage_idx, j))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Name mapping
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Mapping:
+    pt_key: str
+    layout: str   # "conv" | "depthwise" | "se_dense" | "identity"
+
+
+def stem_mappings() -> dict[tuple[str, str], Mapping]:
+    return {
+        ("Stem_0.Conv_0",         "kernel"): Mapping("backbone.encoder.conv_stem.weight",            "conv"),
+        ("Stem_0.BatchNorm_0",    "scale"):  Mapping("backbone.encoder.bn1.weight",                  "identity"),
+        ("Stem_0.BatchNorm_0",    "bias"):   Mapping("backbone.encoder.bn1.bias",                    "identity"),
+        ("Stem_0.BatchNorm_0",    "mean"):   Mapping("backbone.encoder.bn1.running_mean",            "identity"),
+        ("Stem_0.BatchNorm_0",    "var"):    Mapping("backbone.encoder.bn1.running_var",             "identity"),
+    }
+
+
+def head_mappings() -> dict[tuple[str, str], Mapping]:
+    return {
+        ("Head_0.Conv_0",         "kernel"): Mapping("backbone.encoder.conv_head.weight",            "conv"),
+        ("Head_0.BatchNorm_0",    "scale"):  Mapping("backbone.encoder.bn2.weight",                  "identity"),
+        ("Head_0.BatchNorm_0",    "bias"):   Mapping("backbone.encoder.bn2.bias",                    "identity"),
+        ("Head_0.BatchNorm_0",    "mean"):   Mapping("backbone.encoder.bn2.running_mean",            "identity"),
+        ("Head_0.BatchNorm_0",    "var"):    Mapping("backbone.encoder.bn2.running_var",             "identity"),
+    }
+
+
+def mbconv_mappings_depthwise_separable(
+    perch_idx: int, stage: int, block: int
+) -> dict[tuple[str, str], Mapping]:
+    """Stage-0 MBConvs (no expand) -> timm DepthwiseSeparableConv."""
+    p = f"MBConv_{perch_idx}"
+    b = f"backbone.encoder.blocks.{stage}.{block}"
+    return {
+        (f"{p}.DepthwiseConv",                              "kernel"): Mapping(f"{b}.conv_dw.weight",        "depthwise"),
+        (f"{p}.DepthwiseBatchNorm",                         "scale"):  Mapping(f"{b}.bn1.weight",            "identity"),
+        (f"{p}.DepthwiseBatchNorm",                         "bias"):   Mapping(f"{b}.bn1.bias",              "identity"),
+        (f"{p}.DepthwiseBatchNorm",                         "mean"):   Mapping(f"{b}.bn1.running_mean",      "identity"),
+        (f"{p}.DepthwiseBatchNorm",                         "var"):    Mapping(f"{b}.bn1.running_var",       "identity"),
+        (f"{p}.SqueezeAndExcitation_0.Reduce",              "kernel"): Mapping(f"{b}.se.conv_reduce.weight", "se_dense"),
+        (f"{p}.SqueezeAndExcitation_0.Reduce",              "bias"):   Mapping(f"{b}.se.conv_reduce.bias",   "identity"),
+        (f"{p}.SqueezeAndExcitation_0.Expand",              "kernel"): Mapping(f"{b}.se.conv_expand.weight", "se_dense"),
+        (f"{p}.SqueezeAndExcitation_0.Expand",              "bias"):   Mapping(f"{b}.se.conv_expand.bias",   "identity"),
+        (f"{p}.ProjectConv",                                "kernel"): Mapping(f"{b}.conv_pw.weight",        "conv"),
+        (f"{p}.ProjectBatchNorm",                           "scale"):  Mapping(f"{b}.bn2.weight",            "identity"),
+        (f"{p}.ProjectBatchNorm",                           "bias"):   Mapping(f"{b}.bn2.bias",              "identity"),
+        (f"{p}.ProjectBatchNorm",                           "mean"):   Mapping(f"{b}.bn2.running_mean",      "identity"),
+        (f"{p}.ProjectBatchNorm",                           "var"):    Mapping(f"{b}.bn2.running_var",       "identity"),
+    }
+
+
+def mbconv_mappings_inverted_residual(
+    perch_idx: int, stage: int, block: int
+) -> dict[tuple[str, str], Mapping]:
+    """Stages 1+ MBConvs (with expand) -> timm InvertedResidual."""
+    p = f"MBConv_{perch_idx}"
+    b = f"backbone.encoder.blocks.{stage}.{block}"
+    return {
+        (f"{p}.ExpandConv",                                 "kernel"): Mapping(f"{b}.conv_pw.weight",        "conv"),
+        (f"{p}.ExpandBatchNorm",                            "scale"):  Mapping(f"{b}.bn1.weight",            "identity"),
+        (f"{p}.ExpandBatchNorm",                            "bias"):   Mapping(f"{b}.bn1.bias",              "identity"),
+        (f"{p}.ExpandBatchNorm",                            "mean"):   Mapping(f"{b}.bn1.running_mean",      "identity"),
+        (f"{p}.ExpandBatchNorm",                            "var"):    Mapping(f"{b}.bn1.running_var",       "identity"),
+        (f"{p}.DepthwiseConv",                              "kernel"): Mapping(f"{b}.conv_dw.weight",        "depthwise"),
+        (f"{p}.DepthwiseBatchNorm",                         "scale"):  Mapping(f"{b}.bn2.weight",            "identity"),
+        (f"{p}.DepthwiseBatchNorm",                         "bias"):   Mapping(f"{b}.bn2.bias",              "identity"),
+        (f"{p}.DepthwiseBatchNorm",                         "mean"):   Mapping(f"{b}.bn2.running_mean",      "identity"),
+        (f"{p}.DepthwiseBatchNorm",                         "var"):    Mapping(f"{b}.bn2.running_var",       "identity"),
+        (f"{p}.SqueezeAndExcitation_0.Reduce",              "kernel"): Mapping(f"{b}.se.conv_reduce.weight", "se_dense"),
+        (f"{p}.SqueezeAndExcitation_0.Reduce",              "bias"):   Mapping(f"{b}.se.conv_reduce.bias",   "identity"),
+        (f"{p}.SqueezeAndExcitation_0.Expand",              "kernel"): Mapping(f"{b}.se.conv_expand.weight", "se_dense"),
+        (f"{p}.SqueezeAndExcitation_0.Expand",              "bias"):   Mapping(f"{b}.se.conv_expand.bias",   "identity"),
+        (f"{p}.ProjectConv",                                "kernel"): Mapping(f"{b}.conv_pwl.weight",       "conv"),
+        (f"{p}.ProjectBatchNorm",                           "scale"):  Mapping(f"{b}.bn3.weight",            "identity"),
+        (f"{p}.ProjectBatchNorm",                           "bias"):   Mapping(f"{b}.bn3.bias",              "identity"),
+        (f"{p}.ProjectBatchNorm",                           "mean"):   Mapping(f"{b}.bn3.running_mean",      "identity"),
+        (f"{p}.ProjectBatchNorm",                           "var"):    Mapping(f"{b}.bn3.running_var",       "identity"),
+    }
+
+
+def build_all_mappings(version: PerchVersion) -> dict[tuple[str, str], Mapping]:
+    out: dict[tuple[str, str], Mapping] = {}
+    out.update(stem_mappings())
+    out.update(head_mappings())
+    for perch_idx, (stage, block) in enumerate(build_mbconv_index(version)):
+        if stage == 0:
+            out.update(mbconv_mappings_depthwise_separable(perch_idx, stage, block))
+        else:
+            out.update(mbconv_mappings_inverted_residual(perch_idx, stage, block))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Tensor layout conversions
+# ---------------------------------------------------------------------------
+
+
+def apply_layout(layout: str, value: Any) -> torch.Tensor:
+    t = torch.from_numpy(value).contiguous().clone()
+    if layout == "conv":
+        # TF (H,W,Cin,Cout) -> PT (Cout,Cin,H,W)
+        if t.ndim != 4:
+            raise RuntimeError(f"conv layout expects rank-4, got {t.shape}")
+        return t.permute(3, 2, 0, 1).contiguous()
+    if layout == "depthwise":
+        # Perch uses Flax's nn.Conv with feature_group_count=Cin, which stores
+        # the kernel as (H, W, Cin_per_group=1, Cout=Cin) -- NOT TF Keras's
+        # (H, W, Cin, 1).  Permute (3,2,0,1) gives PT (Cin, 1, H, W).
+        if t.ndim != 4 or t.shape[2] != 1:
+            raise RuntimeError(
+                f"depthwise layout expects (H,W,1,Cin) Flax convention, got {t.shape}"
+            )
+        return t.permute(3, 2, 0, 1).contiguous()
+    if layout == "se_dense":
+        # TF Dense (Cin,Cout) -> PT 1x1 Conv2d (Cout,Cin,1,1)
+        if t.ndim != 2:
+            raise RuntimeError(f"se_dense layout expects rank-2, got {t.shape}")
+        return t.t().unsqueeze(-1).unsqueeze(-1).contiguous()
+    if layout == "identity":
+        return t
+    raise RuntimeError(f"unknown layout {layout!r}")
+
+
+# ---------------------------------------------------------------------------
+# Main conversion
+# ---------------------------------------------------------------------------
+
+
+def convert_state_dict(
+    cfg: PerchConfig, tf_vars: list[ParsedVar]
+) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+    mapping = build_all_mappings(cfg.version)
+
+    # Build a quick lookup of expected PT shapes for sanity-checking.
+    pt_model = PerchModel(cfg)
+    pt_model.eval()
+    pt_shapes: dict[str, tuple[int, ...]] = {
+        k: tuple(int(s) for s in v.shape) for k, v in pt_model.state_dict().items()
+    }
+
+    state_dict: dict[str, torch.Tensor] = {}
+    seen: set[tuple[str, str]] = set()
+    skipped: list[str] = []
+
+    for tv in tf_vars:
+        key = (tv.module, tv.leaf)
+        if key not in mapping:
+            skipped.append(f"{tv.collection}.{tv.module}.{tv.leaf} {tv.shape}")
+            continue
+        m = mapping[key]
+        t = apply_layout(m.layout, tv.value)
+        if m.pt_key not in pt_shapes:
+            raise RuntimeError(
+                f"mapping target {m.pt_key!r} not present in PT state_dict"
+            )
+        if tuple(t.shape) != pt_shapes[m.pt_key]:
+            raise RuntimeError(
+                f"shape mismatch for {m.pt_key}: PT expects {pt_shapes[m.pt_key]}, "
+                f"got {tuple(t.shape)} from TF {tv.module}.{tv.leaf} {tv.shape}"
+            )
+        if m.pt_key in state_dict:
+            raise RuntimeError(
+                f"duplicate write to {m.pt_key} from {tv.module}.{tv.leaf}"
+            )
+        state_dict[m.pt_key] = t
+        seen.add(key)
+
+    # Verify every mapping target was satisfied (every backbone param has weights).
+    expected_pt = {m.pt_key for m in mapping.values()}
+    missing_pt = expected_pt - set(state_dict)
+    missing_tf_pairs = set(mapping) - seen
+    if missing_pt:
+        raise RuntimeError(
+            "Conversion missing PT keys:\n  - " + "\n  - ".join(sorted(missing_pt))
+        )
+    if missing_tf_pairs:
+        raise RuntimeError(
+            "Mappings have no source TF variable:\n  - "
+            + "\n  - ".join(f"{m}.{l}" for m, l in sorted(missing_tf_pairs))
+        )
+
+    # Sanity: PT params/buffers that don't appear in our mapping are either
+    # num_batches_tracked (default-init OK) or frontend buffers (no learned
+    # state).  Flag anything else.
+    accounted_for = set(state_dict)
+    expected_random = {
+        k
+        for k in pt_shapes
+        if k.startswith("frontend.")
+        or k.endswith("num_batches_tracked")
+    }
+    truly_random = set(pt_shapes) - accounted_for - expected_random
+    if truly_random:
+        raise RuntimeError(
+            "PT params left without TF source after mapping pass:\n  - "
+            + "\n  - ".join(sorted(truly_random))
+        )
+
+    meta: dict[str, Any] = {
+        "version": cfg.version,
+        "timm_model": cfg.timm_model,
+        "embedding_dim": cfg.embedding_dim,
+        "num_tf_vars_used": len(state_dict),
+        "num_tf_vars_skipped": len(skipped),
+        "skipped_examples": skipped[:5],
+    }
+    return state_dict, meta
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        description=(__doc__ or "Convert Perch SavedModel to PyTorch.").splitlines()[0]
+    )
+    p.add_argument("--version", choices=("v1", "v2"), required=True)
+    p.add_argument("--source", choices=("hf", "kaggle", "local"), required=True)
+    p.add_argument(
+        "--path",
+        help=(
+            "For --source local: path to an unpacked SavedModel dir.  "
+            "For --source hf/kaggle: optional override of the default repo/slug."
+        ),
+    )
+    p.add_argument("--out", required=True, help="Output .pt file path.")
+    p.add_argument(
+        "--strict-load",
+        action="store_true",
+        help="After conversion, load into PerchModel with strict=False as a sanity check.",
+    )
+    args = p.parse_args(argv)
+
+    cfg = perch_config(args.version)
+    savedmodel_dir = resolve_source(args.source, args.path, args.version)
+    print(f"[convert] SavedModel dir: {savedmodel_dir}")
+
+    tf_vars = load_tf_variables(savedmodel_dir)
+    print(f"[convert] {len(tf_vars)} backbone TF variables")
+
+    state_dict, meta = convert_state_dict(cfg, tf_vars)
+
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"state_dict": state_dict, "meta": meta}, out_path)
+    print(f"[convert] wrote {out_path} ({len(state_dict)} tensors)")
+
+    if args.strict_load:
+        from perch_torch.checkpoints import load_perch
+        # strict=False because frontend buffers + num_batches_tracked are
+        # not part of state_dict and not part of TF either.
+        model = load_perch(cfg, weights_path=out_path, strict=False)
+        print(f"[convert] load OK; embedding_dim={model.embedding_dim}")
+
+    print(json.dumps(meta, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
