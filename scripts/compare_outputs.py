@@ -1,12 +1,16 @@
 #!/usr/bin/env python
 """Numerical similarity test: TF Perch SavedModel vs perch-torch.
 
-Runs the same audio batch through both implementations and reports per-tensor
-diffs.  Pass/fail bar (configurable):
+Runs synthetic audio clips of varying duration through both implementations
+and reports per-tensor diffs.  The model itself consumes fixed 5 s windows
+at 32 kHz (160 000 samples), so longer "durations" are tested by feeding N
+consecutive non-overlapping 5 s chunks of the same source clip.
 
-    mean abs diff  < 1e-4
-    max abs diff   < 1e-3
-    cosine sim     > 0.999
+Pass/fail bar (configurable):
+
+    mean abs diff  < 1e-3
+    max abs diff   < 2e-2
+    cosine sim     > 0.9999
 
 Returns non-zero exit code on FAIL so this can be wired into CI.
 
@@ -16,6 +20,7 @@ Usage::
         --version v2 \\
         --tf-path  /path/to/saved_model \\
         --pt-weights perch_v2.pt \\
+        [--durations 5,10,15] \\
         [--audio path/to/clip.wav]
 """
 
@@ -57,17 +62,49 @@ from perch_torch.config import perch_config  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def synthesize_audio(num_samples: int, sample_rate: int) -> np.ndarray:
-    """4 deterministic clips: white noise, pure tone, chirp, silence."""
-    rng = np.random.default_rng(seed=0)
-    t = np.arange(num_samples) / sample_rate
+def synthesize_audio(
+    duration_seconds: int, sample_rate: int, rng_seed: int = 0
+) -> np.ndarray:
+    """8 deterministic clips spanning broadband, low/mid/high tones, etc.
+
+    Returns ``(8, duration_seconds * sample_rate)`` float32.  The chirp's
+    sweep range is normalised to duration so its instantaneous frequency
+    stays in (300, 1300) Hz regardless of clip length.
+    """
+    n = int(round(duration_seconds * sample_rate))
+    rng = np.random.default_rng(seed=rng_seed)
+    t = np.arange(n) / sample_rate
+    two_pi = 2 * math.pi
+
+    chirp_rate = 1000.0 / duration_seconds  # Hz/s, sweeps 300->1300 Hz across the clip
     clips = np.stack([
-        rng.standard_normal(num_samples).astype(np.float32) * 0.1,
-        (0.5 * np.sin(2 * math.pi * 1000.0 * t)).astype(np.float32),
-        (0.5 * np.sin(2 * math.pi * (300.0 + 1000.0 * t) * t)).astype(np.float32),
-        np.zeros(num_samples, dtype=np.float32),
+        rng.standard_normal(n).astype(np.float32) * 0.1,                  # white noise
+        (0.5 * np.sin(two_pi * 1000.0 * t)).astype(np.float32),           # 1 kHz tone
+        (0.5 * np.sin(two_pi * 100.0 * t)).astype(np.float32),            # 100 Hz tone
+        (0.5 * np.sin(two_pi * 8000.0 * t)).astype(np.float32),           # 8 kHz tone
+        (0.5 * np.sin(two_pi * (300.0 + 0.5 * chirp_rate * t) * t)).astype(np.float32),  # chirp
+        (0.3 * (1.0 + 0.5 * np.sin(two_pi * 5.0 * t))
+            * np.sin(two_pi * 2000.0 * t)).astype(np.float32),            # AM 2 kHz carrier @ 5 Hz
+        (0.25 * np.sin(two_pi * 1000.0 * t)
+            + 0.25 * np.sin(two_pi * 3000.0 * t)).astype(np.float32),     # two-tone
+        np.zeros(n, dtype=np.float32),                                    # silence
     ])
-    return clips  # (4, num_samples)
+    return clips  # (8, n)
+
+
+def chunk_to_window(audio: np.ndarray, window_samples: int) -> np.ndarray:
+    """Reshape ``(N, K*W) -> (N*K, W)`` with no overlap.
+
+    The total length must be an integer multiple of ``window_samples``.
+    Chunks for clip ``i`` are contiguous: rows ``i*K .. (i+1)*K``.
+    """
+    n, total = audio.shape
+    if total % window_samples != 0:
+        raise ValueError(
+            f"audio length {total} is not a multiple of window_samples {window_samples}"
+        )
+    k = total // window_samples
+    return audio.reshape(n, k, window_samples).reshape(n * k, window_samples)
 
 
 def load_audio_file(path: Path, expected_sr: int, num_samples: int) -> np.ndarray:
@@ -108,18 +145,38 @@ def load_audio_file(path: Path, expected_sr: int, num_samples: int) -> np.ndarra
     return wav[np.newaxis, :]
 
 
+def parse_durations(s: str) -> list[int]:
+    out: list[int] = []
+    for tok in s.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            d = int(tok)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(
+                f"--durations entries must be integers, got {tok!r}"
+            ) from e
+        if d <= 0 or d % 5 != 0:
+            raise argparse.ArgumentTypeError(
+                f"--durations entries must be positive multiples of 5, got {d}"
+            )
+        out.append(d)
+    if not out:
+        raise argparse.ArgumentTypeError("--durations must not be empty")
+    return out
+
+
 # ---------------------------------------------------------------------------
 # TF inference
 # ---------------------------------------------------------------------------
 
 
-def tf_run(savedmodel_dir: Path, audio: np.ndarray) -> dict[str, np.ndarray]:
-    """Run the TF SavedModel and return all useful intermediate tensors.
+def tf_load_sig(savedmodel_dir: Path):
+    """Load the SavedModel once and return ``(obj, serving_default_sig)``.
 
-    The Perch v2 SavedModel exposes ``serving_default`` with kwargs input
-    ``inputs`` (B, 160000) and dict outputs including ``spectrogram``,
-    ``spatial_embedding``, ``embedding`` and ``label``.  We return everything
-    except ``label`` (we don't port the classification head).
+    The returned ``obj`` must stay live for the lifetime of ``sig`` -- TF's
+    ConcreteFunction holds a weak reference to its owning object.
     """
     try:
         import tensorflow as tf
@@ -133,11 +190,18 @@ def tf_run(savedmodel_dir: Path, audio: np.ndarray) -> dict[str, np.ndarray]:
     print(f"[tf] signatures: {list(sigs.keys())}")
     if "serving_default" not in sigs:
         raise RuntimeError(f"no 'serving_default' signature; got {list(sigs)}")
-    sig = sigs["serving_default"]
+    return obj, sigs["serving_default"]
 
-    # cuDNN's autotuner often fails on depthwise convs with batch > 1 on
-    # mismatched driver/library combinations.  Iterate sample-by-sample so
-    # every call runs with the working batch=1 path.
+
+def tf_run(sig, audio: np.ndarray) -> dict[str, np.ndarray]:
+    """Run the TF SavedModel and return all useful intermediate tensors.
+
+    cuDNN's autotuner often fails on depthwise convs with batch > 1 on
+    mismatched driver/library combinations.  Iterate sample-by-sample so
+    every call runs with the working batch=1 path.
+    """
+    import tensorflow as tf
+
     per_sample: dict[str, list[np.ndarray]] = {}
     for i in range(audio.shape[0]):
         audio_tf = tf.constant(audio[i : i + 1], dtype=tf.float32)
@@ -146,10 +210,7 @@ def tf_run(savedmodel_dir: Path, audio: np.ndarray) -> dict[str, np.ndarray]:
             if k == "label":
                 continue
             per_sample.setdefault(k, []).append(v.numpy())
-    result = {k: np.concatenate(v, axis=0) for k, v in per_sample.items()}
-    for k, v in result.items():
-        print(f"[tf] {k}: {v.shape}")
-    return result
+    return {k: np.concatenate(v, axis=0) for k, v in per_sample.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +241,8 @@ def check_pass(
     max_abs: float = 1e-3,
     cosine: float = 0.999,
 ) -> bool:
+    if not m:
+        return False
     return (
         m["mean_abs"] < mean_abs
         and m["max_abs"] < max_abs
@@ -192,6 +255,9 @@ def check_pass(
 # ---------------------------------------------------------------------------
 
 
+LAYER_KEYS = ("spectrogram", "spatial_embedding", "embedding")
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=(__doc__ or "Compare Perch TF vs PT.").splitlines()[0]
@@ -199,7 +265,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", choices=("v1", "v2"), required=True)
     p.add_argument("--tf-path", required=True, help="Path to TF SavedModel directory.")
     p.add_argument("--pt-weights", required=True, help="Path to converted .pt file.")
-    p.add_argument("--audio", help="Optional .wav to include alongside synthetic clips.")
+    p.add_argument("--audio", help="Optional .wav appended to the synthetic batch.")
+    p.add_argument(
+        "--durations",
+        type=parse_durations,
+        default=parse_durations("5,10,15"),
+        help="Comma-separated source-clip durations in seconds (positive multiples of 5).",
+    )
     # The spectrogram + embedding match the SavedModel to float32-rounding
     # precision; the spatial map accumulates ~0.013 max-abs through the
     # 33-layer CNN.  Tolerances sized to pass all three layers with headroom.
@@ -210,57 +282,84 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     cfg = perch_config(args.version)
-    audio = synthesize_audio(cfg.frontend.num_samples, cfg.frontend.sample_rate)
-    if args.audio:
-        extra = load_audio_file(
-            Path(args.audio), cfg.frontend.sample_rate, cfg.frontend.num_samples
-        )
-        audio = np.concatenate([audio, extra], axis=0)
+    sample_rate = cfg.frontend.sample_rate
+    window_samples = cfg.frontend.num_samples
+    durations: list[int] = args.durations
 
-    print(f"[compare] audio batch: {audio.shape}")
+    print(f"[compare] durations={durations}s, window={window_samples} samples @ {sample_rate} Hz")
 
-    # TF run -- returns spectrogram, spatial_embedding, embedding.
-    tf_out = tf_run(Path(args.tf_path), audio)
-
-    # PT run -- ask for spectrogram + spatial + embedding.
+    # Load TF + PT once and reuse across durations.
+    print(f"[compare] loading TF SavedModel from {args.tf_path}")
+    tf_obj_keepalive, tf_sig = tf_load_sig(Path(args.tf_path))
+    _ = tf_obj_keepalive  # tf_sig holds a weak ref to its owning SavedModel; keep it alive
+    print(f"[compare] loading PT model from {args.pt_weights}")
     pt_model = load_perch(args.version, weights_path=args.pt_weights).to(args.device)
     pt_model.eval()
-    with torch.no_grad():
-        pt_out_raw = pt_model(
-            torch.from_numpy(audio).to(args.device),
-            want_spectrogram=True,
-        )
-    # Convert PT outputs to TF/NHWC-style layouts to match.
-    pt_spec = pt_out_raw["spectrogram"].squeeze(1).cpu().numpy()             # (B, T, F)
-    pt_spatial_nchw = pt_out_raw["spatial"].cpu().numpy()                    # (B, C, H, W)
-    pt_spatial = pt_spatial_nchw.transpose(0, 2, 3, 1)                       # -> (B, H, W, C)
-    pt_emb = pt_out_raw["embedding"].cpu().numpy()                           # (B, D)
 
-    layer_results: list[tuple[str, dict[str, float], bool]] = []
-    for key, pt_arr in (
-        ("spectrogram", pt_spec),
-        ("spatial_embedding", pt_spatial),
-        ("embedding", pt_emb),
-    ):
-        tf_arr = tf_out[key]
-        if pt_arr.shape != tf_arr.shape:
-            print(f"[compare] {key}: SHAPE MISMATCH PT {pt_arr.shape} vs TF {tf_arr.shape}")
-            layer_results.append((key, {}, False))
-            continue
-        m = diff_metrics(tf_arr, pt_arr)
-        ok = check_pass(
-            m,
-            mean_abs=args.mean_abs_tol,
-            max_abs=args.max_abs_tol,
-            cosine=args.cosine_tol,
-        )
-        layer_results.append((key, m, ok))
-        print(f"[compare] {key} ({tf_arr.shape}):")
-        for k, v in m.items():
-            print(f"   {k:12s} = {v:.6g}")
-        print(f"   -> {'PASS' if ok else 'FAIL'}")
+    # (duration, key) -> (metrics, ok)
+    results: dict[tuple[int, str], tuple[dict[str, float], bool]] = {}
 
-    overall_ok = all(ok for _, _, ok in layer_results)
+    for duration in durations:
+        print(f"\n[compare] === duration={duration}s ===")
+        audio = synthesize_audio(duration, sample_rate)
+        if args.audio:
+            extra = load_audio_file(
+                Path(args.audio), sample_rate, duration * sample_rate
+            )
+            audio = np.concatenate([audio, extra], axis=0)
+        chunks = chunk_to_window(audio, window_samples)
+        print(
+            f"[compare] {duration}s: {audio.shape[0]} source clips -> "
+            f"{chunks.shape[0]} chunks of {window_samples} samples"
+        )
+
+        tf_out = tf_run(tf_sig, chunks)
+        for k, v in tf_out.items():
+            print(f"[tf] {k}: {v.shape}")
+
+        with torch.no_grad():
+            pt_out_raw = pt_model(
+                torch.from_numpy(chunks).to(args.device),
+                want_spectrogram=True,
+            )
+        pt_spec = pt_out_raw["spectrogram"].squeeze(1).cpu().numpy()              # (B, T, F)
+        pt_spatial_nchw = pt_out_raw["spatial"].cpu().numpy()                     # (B, C, H, W)
+        pt_spatial = pt_spatial_nchw.transpose(0, 2, 3, 1)                        # -> (B, H, W, C)
+        pt_emb = pt_out_raw["embedding"].cpu().numpy()                            # (B, D)
+
+        for key, pt_arr in (
+            ("spectrogram", pt_spec),
+            ("spatial_embedding", pt_spatial),
+            ("embedding", pt_emb),
+        ):
+            tf_arr = tf_out[key]
+            if pt_arr.shape != tf_arr.shape:
+                print(f"[compare] {key}: SHAPE MISMATCH PT {pt_arr.shape} vs TF {tf_arr.shape}")
+                results[(duration, key)] = ({}, False)
+                continue
+            m = diff_metrics(tf_arr, pt_arr)
+            ok = check_pass(
+                m,
+                mean_abs=args.mean_abs_tol,
+                max_abs=args.max_abs_tol,
+                cosine=args.cosine_tol,
+            )
+            results[(duration, key)] = (m, ok)
+            print(f"[compare] {key} ({tf_arr.shape}):")
+            for k, v in m.items():
+                print(f"   {k:12s} = {v:.6g}")
+            print(f"   -> {'PASS' if ok else 'FAIL'}")
+
+    # Final summary table.
+    print("\n[summary] per-duration parity:")
+    for duration in durations:
+        cells = "  ".join(
+            f"{key}={'PASS' if results[(duration, key)][1] else 'FAIL'}"
+            for key in LAYER_KEYS
+        )
+        print(f"[summary] dur={duration:>3d}s  {cells}")
+
+    overall_ok = all(ok for _, ok in results.values())
     print(
         f"[compare] {'PASS' if overall_ok else 'FAIL'} "
         f"(bar: mean<{args.mean_abs_tol}, max<{args.max_abs_tol}, "

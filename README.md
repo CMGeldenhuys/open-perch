@@ -120,25 +120,30 @@ python scripts/compare_outputs.py \
     --version v2 \
     --tf-path  /path/to/perch_v2_savedmodel \
     --pt-weights perch_v2.pt \
+    [--durations 5,10,15] \
     [--audio sample.wav]
 ```
 
 Achieved numerical similarity against the Perch v2 SavedModel
-(`cgeorgiaw/Perch`, 4 deterministic synthetic 5 s clips at 32 kHz —
-white noise, 1 kHz tone, chirp, silence):
+(`cgeorgiaw/Perch`, 8 deterministic synthetic clips per duration: broadband
+noise, 100 Hz / 1 kHz / 8 kHz pure tones, time-varying chirp, AM-modulated
+2 kHz carrier, 1+3 kHz two-tone, silence). The model consumes fixed 5 s
+windows; 10 s and 15 s source clips are fed as consecutive non-overlapping
+5 s chunks. Worst case across `--durations 5,10,15`:
 
 | Output              | mean abs | max abs | cosine (min / mean) |
 |---------------------|---------:|--------:|--------------------:|
-| `spectrogram`       |  5.6e-6  | 2.6e-4  | 1.000000 / 1.000000 |
-| `spatial_embedding` |  1.5e-4  | 1.3e-2  | 0.999999 / 1.000000 |
-| `embedding`         |  4.8e-5  | 4.3e-4  | 0.999999 / 1.000000 |
+| `spectrogram`       |  5.5e-6  | 1.4e-4  | 1.000000 / 1.000000 |
+| `spatial_embedding` |  1.3e-4  | 9.5e-3  | 0.999999 / 1.000000 |
+| `embedding`         |  3.0e-5  | 3.6e-4  | 1.000000 / 1.000000 |
 
 The default tolerances (`--mean-abs-tol 1e-3 --max-abs-tol 2e-2
 --cosine-tol 0.9999`) PASS on all three tensors. The frontend reproduces
 the SavedModel's `spectrogram` op to float32-rounding precision; the
-spatial map's max-abs of ~0.013 is accumulated rounding through the
-33-layer CNN. Embedding cosine min is 1.0 to six decimals — effectively
-identical to running the original TF SavedModel.
+spatial map's max-abs of ~0.010 is accumulated rounding through the
+33-layer CNN. Cosine similarities round to 1.0 at six decimals on every
+tensor except spatial — effectively identical to running the original
+TF SavedModel, and stable across temporal position within longer clips.
 
 ## What `convert_checkpoint.py` actually does
 
