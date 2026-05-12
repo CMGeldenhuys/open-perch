@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
 
 from perch_torch.backbone import EfficientNetBackbone
@@ -34,8 +35,8 @@ def test_b1_spatial_and_pool_shapes() -> None:
     assert out.spatial.shape[1] == cfg.embedding_dim
 
 
-def test_stages_returned_when_requested() -> None:
-    cfg = PERCH_V2_CONFIG
+@pytest.mark.parametrize("cfg", [PERCH_V1_CONFIG, PERCH_V2_CONFIG], ids=["v1", "v2"])
+def test_stages_returned_when_requested(cfg) -> None:
     bb = EfficientNetBackbone(cfg)
     bb.eval()
     x = torch.zeros(1, 1, cfg.frontend.num_frames, cfg.frontend.n_mels)

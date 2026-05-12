@@ -78,6 +78,16 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
             raise SystemExit(
                 "huggingface_hub not installed.  `uv pip install perch-torch[conversion]`."
             ) from e
+        if path is None and version == "v1":
+            # `cgeorgiaw/Perch` hosts the v2 SavedModel only.  There is no
+            # canonical HF mirror of v1 -- use Kaggle, or pass an explicit
+            # `--path` to a custom HF repo.
+            raise SystemExit(
+                "No HuggingFace mirror exists for Perch v1.  Use "
+                "`--source kaggle` (the canonical upload at "
+                "google/bird-vocalization-classifier) or pass an explicit "
+                "`--path <hf-repo-id>`."
+            )
         repo_id = path or "cgeorgiaw/Perch"
         return Path(snapshot_download(repo_id=repo_id))
 
@@ -88,10 +98,14 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
             raise SystemExit(
                 "kagglehub not installed.  `uv pip install perch-torch[conversion]`."
             ) from e
+        # The Kaggle "variation" slug differs from the perch-torch version
+        # string: v1 was published under the model's own slug
+        # (`bird-vocalization-classifier`) before the v2 release introduced
+        # a separate `perch_v2` variation.
         slug = path or (
             "google/bird-vocalization-classifier/tensorFlow2/perch_v2"
             if version == "v2"
-            else "google/bird-vocalization-classifier/tensorFlow2/perch_v1"
+            else "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier"
         )
         return Path(kagglehub.model_download(slug))
 
@@ -119,7 +133,12 @@ _BACKBONE_RE = re.compile(
 )
 
 
-def load_tf_variables(savedmodel_dir: Path) -> list[ParsedVar]:
+def load_tf_variables_named(savedmodel_dir: Path) -> list[ParsedVar]:
+    """Load backbone variables from a v2-style SavedModel with semantic names.
+
+    Used for Perch v2 where ``jax_export`` preserves Flax tree paths as
+    ``params.embedding_model.backbone.<module>.<leaf>``.
+    """
     try:
         import tensorflow as tf
     except ImportError as e:
@@ -155,6 +174,184 @@ def load_tf_variables(savedmodel_dir: Path) -> list[ParsedVar]:
             )
         )
     return parsed
+
+
+def _backbone_leaves_flax_order(
+    version: PerchVersion, collection: str
+) -> list[tuple[str, str]]:
+    """Canonical Flax tree-traversal order for backbone leaves.
+
+    Perch v1 was JAX-exported through an older ``jax_export`` that flattened
+    the param tree into a positional list with no name metadata (all
+    variables in the SavedModel are named ``Variable:0``).  The leaf order
+    is fully determined by ``jax.tree_util.tree_flatten`` which visits dict
+    keys in *alphabetical string order* at every level.  That means MBConv
+    indices are visited as 0, 1, 10, 11, ..., 19, 2, 20, 21, 22, 3, ..., 9
+    (lexicographic on the integer string), and within each module the
+    leaves come out in alphabetical order too (e.g., ``bias`` before
+    ``scale``, ``mean`` before ``var``, ``Expand`` before ``Reduce``).
+    """
+    assert collection in ("batch_stats", "params")
+    mb_index = build_mbconv_index(version)
+    mb_perch_order = sorted(range(len(mb_index)), key=str)
+
+    out: list[tuple[str, str]] = []
+
+    # Head_0
+    if collection == "batch_stats":
+        out += [("Head_0.BatchNorm_0", "mean"), ("Head_0.BatchNorm_0", "var")]
+    else:
+        out += [
+            ("Head_0.BatchNorm_0", "bias"),
+            ("Head_0.BatchNorm_0", "scale"),
+            ("Head_0.Conv_0", "kernel"),
+        ]
+
+    # MBConv_n in alphabetical string order
+    for perch_idx in mb_perch_order:
+        stage, _ = mb_index[perch_idx]
+        is_dsc = stage == 0
+        p = f"MBConv_{perch_idx}"
+        if collection == "batch_stats":
+            # DSC: Depthwise, Project.  IR: Depthwise, Expand, Project.
+            out += [(f"{p}.DepthwiseBatchNorm", "mean"), (f"{p}.DepthwiseBatchNorm", "var")]
+            if not is_dsc:
+                out += [(f"{p}.ExpandBatchNorm", "mean"), (f"{p}.ExpandBatchNorm", "var")]
+            out += [(f"{p}.ProjectBatchNorm", "mean"), (f"{p}.ProjectBatchNorm", "var")]
+        else:
+            out += [
+                (f"{p}.DepthwiseBatchNorm", "bias"),
+                (f"{p}.DepthwiseBatchNorm", "scale"),
+                (f"{p}.DepthwiseConv", "kernel"),
+            ]
+            if not is_dsc:
+                out += [
+                    (f"{p}.ExpandBatchNorm", "bias"),
+                    (f"{p}.ExpandBatchNorm", "scale"),
+                    (f"{p}.ExpandConv", "kernel"),
+                ]
+            out += [
+                (f"{p}.ProjectBatchNorm", "bias"),
+                (f"{p}.ProjectBatchNorm", "scale"),
+                (f"{p}.ProjectConv", "kernel"),
+                (f"{p}.SqueezeAndExcitation_0.Expand", "bias"),
+                (f"{p}.SqueezeAndExcitation_0.Expand", "kernel"),
+                (f"{p}.SqueezeAndExcitation_0.Reduce", "bias"),
+                (f"{p}.SqueezeAndExcitation_0.Reduce", "kernel"),
+            ]
+
+    # Stem_0
+    if collection == "batch_stats":
+        out += [("Stem_0.BatchNorm_0", "mean"), ("Stem_0.BatchNorm_0", "var")]
+    else:
+        out += [
+            ("Stem_0.BatchNorm_0", "bias"),
+            ("Stem_0.BatchNorm_0", "scale"),
+            ("Stem_0.Conv_0", "kernel"),
+        ]
+
+    return out
+
+
+def load_tf_variables_indexed(
+    savedmodel_dir: Path, version: PerchVersion
+) -> list[ParsedVar]:
+    """Load backbone variables from a v1-style SavedModel (no variable names).
+
+    The Perch v1 SavedModel ships 445 variables all named ``Variable:0``;
+    only the *order* identifies them.  Order is the JAX tree-flatten of
+    ``{batch_stats: ..., params: ...}`` with backbone leaves visited
+    alphabetically, plus 8 classification-head leaves sitting in
+    ``params`` between batch_stats and backbone-params.
+
+    Backbone-only counts (B1, 23 MBConv blocks, 2 DSC + 21 IR):
+      - batch_stats: 69 BNs * 2 = 138 (indices 0..137)
+      - classification heads: 4 heads * (bias, kernel) = 8 (indices 138..145)
+      - params:      299 (indices 146..444)
+
+    We synthesize Flax-style ``(module, leaf)`` names so the leaf-mapping
+    tables defined for v2 apply unchanged.
+    """
+    try:
+        import tensorflow as tf
+    except ImportError as e:
+        raise SystemExit(
+            "tensorflow not installed.  `uv pip install perch-torch[conversion]`."
+        ) from e
+
+    print(f"[tf] loading SavedModel from {savedmodel_dir}", flush=True)
+    ckpt_path = str(savedmodel_dir / "variables" / "variables")
+    reader = tf.train.load_checkpoint(ckpt_path)
+
+    # Sort checkpoint keys by numeric index.
+    raw_keys = [
+        k for k in reader.get_variable_to_shape_map().keys()
+        if k.startswith("_variables/")
+    ]
+    indexed: list[tuple[int, str, tuple[int, ...]]] = []
+    for k in raw_keys:
+        idx = int(k.split("/")[1])
+        shape = tuple(reader.get_variable_to_shape_map()[k])
+        indexed.append((idx, k, shape))
+    indexed.sort()
+    n_total = len(indexed)
+    print(f"[tf] {n_total} indexed variables", flush=True)
+
+    bs_leaves = _backbone_leaves_flax_order(version, "batch_stats")
+    params_leaves = _backbone_leaves_flax_order(version, "params")
+    n_bs = len(bs_leaves)
+    n_params = len(params_leaves)
+    n_skip = n_total - n_bs - n_params
+    if n_skip < 0:
+        raise SystemExit(
+            f"v1 layout: not enough variables ({n_total}) for "
+            f"batch_stats({n_bs}) + params({n_params})"
+        )
+
+    # Sanity-check the boundary shapes: index 0 must be the Head BN
+    # (matches embedding_dim for the version), and the last index must be
+    # the Stem conv kernel (3, 3, 1, 32).
+    expected_head_dim = 1280 if version == "v1" else 1536
+    if indexed[0][2] != (expected_head_dim,):
+        raise SystemExit(
+            f"v1 layout sanity check failed: expected index 0 to be "
+            f"({expected_head_dim},) (Head BN mean), got {indexed[0][2]}"
+        )
+    if indexed[-1][2] != (3, 3, 1, 32):
+        raise SystemExit(
+            f"v1 layout sanity check failed: expected index {n_total - 1} to "
+            f"be (3, 3, 1, 32) (Stem conv kernel), got {indexed[-1][2]}"
+        )
+
+    parsed: list[ParsedVar] = []
+    # batch_stats: indices [0, n_bs)
+    for i, (module, leaf) in enumerate(bs_leaves):
+        _, key, shape = indexed[i]
+        value = reader.get_tensor(key)
+        parsed.append(
+            ParsedVar(collection="batch_stats", module=module, leaf=leaf,
+                      shape=shape, value=value)
+        )
+    # skip the n_skip classification-head leaves at [n_bs, n_bs + n_skip)
+    # params: indices [n_bs + n_skip, n_total)
+    for i, (module, leaf) in enumerate(params_leaves):
+        idx = n_bs + n_skip + i
+        _, key, shape = indexed[idx]
+        value = reader.get_tensor(key)
+        parsed.append(
+            ParsedVar(collection="params", module=module, leaf=leaf,
+                      shape=shape, value=value)
+        )
+    return parsed
+
+
+def load_tf_variables(
+    savedmodel_dir: Path, version: PerchVersion
+) -> list[ParsedVar]:
+    """Dispatch to the named (v2) or indexed (v1) loader based on the export."""
+    if version == "v1":
+        return load_tf_variables_indexed(savedmodel_dir, version)
+    return load_tf_variables_named(savedmodel_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     savedmodel_dir = resolve_source(args.source, args.path, args.version)
     print(f"[convert] SavedModel dir: {savedmodel_dir}")
 
-    tf_vars = load_tf_variables(savedmodel_dir)
+    tf_vars = load_tf_variables(savedmodel_dir, args.version)
     print(f"[convert] {len(tf_vars)} backbone TF variables")
 
     state_dict, meta = convert_state_dict(cfg, tf_vars)

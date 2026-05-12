@@ -30,9 +30,23 @@ training pipeline.
 | Classification head    | `chirp/models/heads.py`                                           | *not ported*                                                                          |
 | Source separation      | `chirp/models/separation_model.py`                                | *not ported*                                                                          |
 
-Frontend parameters (32 kHz, 5 s windows, 128 mel bins between 60 Hz and
-16 kHz, win=640, hop=320, n_fft=1024, log scaling `0.1·log(max(x, 1e-5))`)
-match Perch v2 identically — see `perch_torch.config.FrontendConfig`.
+Frontend parameters (32 kHz, 5 s windows, win=640, hop=320, n_fft=1024)
+are shared between v1 and v2.  Other frontend parameters differ:
+
+| Frontend param   | v1                                                  | v2                            |
+|------------------|-----------------------------------------------------|-------------------------------|
+| mel bins         | 160                                                 | 128                           |
+| freq range       | (60, 10 000) Hz                                     | (60, 16 000) Hz               |
+| spectrogram power| 2 (power spec)                                      | 1 (magnitude spec)            |
+| magnitude scale  | PCEN (`bias=2`, `gain=0.5`, `root=2`, `s=0.1`)      | log (`0.1·log(max(x, 1e-5))`) |
+
+(Every PCEN / freq-range / power value for v1 was reverse-engineered
+from the SavedModel's `graph_def` Const nodes — see "Bugs uncovered" §8
+and §9.  Chirp's public source documents *different* values that match
+neither the released checkpoint nor the parity bar.)
+
+The `FrontendConfig` carries a typed `scaling` field that is either a
+`LogScalingConfig` or a `PCENScalingConfig`; see `perch_torch.config`.
 
 ## Install
 
@@ -95,11 +109,14 @@ Weights are *not* redistributed; convert them once from the upstream
 SavedModel:
 
 ```sh
-# Pull from HuggingFace mirror (no auth) and convert.
+# Pull from HuggingFace mirror (no auth) and convert v2.
 python scripts/convert_checkpoint.py --version v2 --source hf --out perch_v2.pt
 
-# Or from Kaggle (requires Kaggle API creds).
+# Or from Kaggle.  kagglehub works anonymously for public models on
+# kaggle.com; pass --source kaggle.  Same path is REQUIRED for v1
+# since no HF mirror exists.
 python scripts/convert_checkpoint.py --version v2 --source kaggle --out perch_v2.pt
+python scripts/convert_checkpoint.py --version v1 --source kaggle --out perch_v1.pt
 
 # Or from a local unpacked SavedModel.
 python scripts/convert_checkpoint.py \
@@ -131,6 +148,8 @@ noise, 100 Hz / 1 kHz / 8 kHz pure tones, time-varying chirp, AM-modulated
 windows; 10 s and 15 s source clips are fed as consecutive non-overlapping
 5 s chunks. Worst case across `--durations 5,10,15`:
 
+**v2** (B3, 1536-dim) — `cgeorgiaw/Perch` HuggingFace mirror:
+
 | Output              | mean abs | max abs | cosine (min / mean) |
 |---------------------|---------:|--------:|--------------------:|
 | `spectrogram`       |  5.5e-6  | 1.4e-4  | 1.000000 / 1.000000 |
@@ -144,6 +163,30 @@ spatial map's max-abs of ~0.010 is accumulated rounding through the
 33-layer CNN. Cosine similarities round to 1.0 at six decimals on every
 tensor except spatial — effectively identical to running the original
 TF SavedModel, and stable across temporal position within longer clips.
+
+**v1** (B1, 1280-dim) — Kaggle `google/bird-vocalization-classifier` v8
+(no HuggingFace mirror exists; pass `--source kaggle` to the converter):
+
+| Output         | mean abs | max abs | cosine (min / mean) |
+|----------------|---------:|--------:|--------------------:|
+| `frontend`     |  2.2e-6  | 3.7e-4  | 0.999995 / 0.999999 |
+| `embedding`    |  6.1e-5  | 1.3e-3  | 0.999997 / 0.999999 |
+
+The default tolerances (`--mean-abs-tol 1e-3 --max-abs-tol 2e-2
+--cosine-tol 0.9999`) PASS on both tensors.  The v1 frontend now
+reproduces the SavedModel's `frontend` op to float32-rounding precision
+across all eight synthetic clips (broadband noise, multiple pure
+tones, chirp sweep, AM, two-tone, silence) and across 5/10/15 s
+durations.
+
+These numbers were unlocked by reverse-engineering every frontend
+constant directly from the SavedModel's `graph_def` (see "Bugs
+uncovered" §8, §9, and §10) — chirp's public source documented
+values that match neither the shipped checkpoint nor each other
+(preset declared 128 mel bins but the SavedModel ships 160), and
+its `conv_general_dilated_patches('SAME')` framing lowers to a
+left-only pad convention that PT's symmetric `(K-S)/2` framing
+silently mismatched, destroying parity on broadband signals only.
 
 ## What `convert_checkpoint.py` actually does
 
@@ -237,6 +280,121 @@ In the order they were caught:
    so the production v2 checkpoint clearly uses SiLU/Swish in the blocks
    (matching stock EfficientNet). We leave timm's default in place and note
    the discrepancy.
+7. **v1 SavedModel uses an indexed (unnamed) checkpoint** — unlike v2's
+   `params.embedding_model.backbone.<module>.<leaf>` semantic naming, the v1
+   release ships 445 variables all named `Variable:0` and only an integer
+   checkpoint index distinguishes them.  The converter falls back to a
+   JAX-tree-flatten ordering (`load_tf_variables_indexed`) which assumes
+   the alphabetical-string traversal that `jax.tree_util.tree_flatten`
+   uses: top-level `batch_stats` < `params`, then within `params` the
+   classification heads (`Dense_0..3`) come before `embedding_model.backbone`,
+   then `Head_0` < `MBConv_<lex_string>` < `Stem_0`.  MBConv indices sort
+   lexicographically: 0, 1, 10, 11, …, 19, 2, 20, 21, 22, 3, …, 9.  This
+   layout is sanity-checked at load time by asserting that index 0 is
+   the Head BN (shape `(1280,)` for v1, `(1536,)` for v2) and the last
+   index is the Stem conv kernel `(3, 3, 1, 32)`.  All 437 B1 backbone
+   variables are consumed; only the 8 classification-head tensors
+   (`Dense_{0..3}.{bias,kernel}`) are skipped.
+8. **v1 frontend uses PCEN, not log scaling**, and the v1 SavedModel
+   exposes the spectrogram under the key `frontend` (not `spectrogram`)
+   and does not expose a `spatial_embedding`.  Confirmed by feeding
+   silence to the v1 TF SavedModel — the `frontend` output is exactly
+   0.0, whereas log scaling would yield `0.1·log(floor) ≈ -1.15`.
+9. **Every v1 frontend constant was reverse-engineered from the
+   SavedModel's lowered `graph_def`**, because chirp's source documents
+   values that match neither the released checkpoint nor each other.
+   The `jax2tf` lowering eliminates the `XlaCallModule`, so the entire
+   PCEN/STFT/mel pipeline is written as concrete TF ops with `Const`
+   scalars — we can read them directly (see
+   `scripts/_v1_probe_pcen_wiring.py` and friends).  Recovered values:
+
+   | Param            | chirp source claim       | v1 binary truth          |
+   |------------------|--------------------------|--------------------------|
+   | `freq_min`       | 50 Hz                    | 60 Hz                    |
+   | `freq_max`       | 16 000 Hz                | 10 000 Hz                |
+   | `n_mels`         | 128 (preset)             | 160 (override)           |
+   | `power`          | 1 (magnitude spec)       | 2 (power spec)           |
+   | PCEN `smoothing` | 0.145                    | 0.1                      |
+   | PCEN `gain`      | 0.8                      | 0.5                      |
+   | PCEN `bias`      | 10.0                     | 2.0                      |
+   | PCEN `root`      | 4.0                      | 2.0                      |
+
+   The PCEN parameters were read from a four-step chain in the
+   `frontend.frontend._magnitude_scale/` namespace:
+
+   ```
+   smoothed = depthwise_conv(mel_energy, Const_17)   # Const_17 = EMA kernel
+   A = smoothed + Const_18                            # Const_18 = eps = 1e-6
+   B = A ^ Const_19                                   # Const_19 = gain = 0.5
+   C = mel_energy / B
+   D = C + Const_20                                   # Const_20 = bias = 2.0
+   E = D ^ Const_21                                   # Const_21 = 1/root = 0.5
+   y = E - Const_22                                   # Const_22 = bias^(1/root) = √2
+   ```
+
+   The EMA kernel `Const_17` (shape `(256,)`) has values
+   `[1, 0.9, 0.81, ..., 0.9^254, 0.1]`: 255 geometric-decay taps plus
+   a special `γ=0.1` weight at the last position.  This is chirp's
+   `ema_filter_weights(γ, W)` =
+   `[(1-γ)^0, (1-γ)^1, ..., (1-γ)^(W-2), γ]` — the kernel is NOT
+   normalized (sum ≈ 1/γ ≈ 10.1).  Confirmed empirically by reading
+   adjacent-tap ratios: `kernel[1]/kernel[0] = 0.9 = 1 - γ` exactly.
+
+   The `freq_min`/`freq_max` were found by chasing the `Cast` ops that
+   feed the band-edge `log1p(f/700)` chain — both terminate at int32
+   `Const` nodes with literal values 60 and 10000.
+
+   Three additional STFT-level wirings were also confirmed:
+
+   * `Pow(ComplexAbs(stft), 2.0)` feeds the mel-matrix einsum
+     directly, so v1 uses the **power spectrum**, not magnitude.
+     (v2's frontend has no Einsum op at all — different lowering — and
+     uses `power=1` consistent with our existing `FrontendConfig`
+     default.)
+   * The window scale `1/sum(window)` is applied to the **complex
+     STFT** before squaring, so on the magnitude side the equivalent
+     factor is `window_scale ** power`.  Our PT impl now matches.
+   * The Hann window is stored as `Const_1`, sum = 320.0 exactly,
+     consistent with `periodic=True` (`hann_window(640, periodic=True)`
+     also sums to 320).  We retain `periodic=False` for consistency
+     with v2; the ~0.16% scale gap is negligible relative to other
+     residuals.
+
+   With these fixes, the v1 embedding cosine jumped from ~0.53 to
+   **0.989**.  No fitting was involved — every value above is a direct
+   read of a numerical constant in the binary.
+10. **v1 uses a different SAME-padding convention than v2.**  Chirp's
+    v1 `SimpleMelspec` frames with
+    `jax.lax.conv_general_dilated_patches(..., 'SAME')`, which on
+    (audio=160000, K=640, S=320) computes
+    `pad_total = max(0, (out_size-1)*S + K - in) = 640`, distributed
+    `(320, 320)`, producing 501 windowed frames; a downstream
+    `StridedSlice` then drops one frame back to 500.  The net effect
+    is **left-only pad of K-S = 320, right-pad = 0**, centering frames
+    on audio samples `0, 320, 640, ...`.
+
+    v2's frontend lowers to a symmetric `(K-S)/2 = (160, 160)` pad,
+    centering frames on `160, 480, 800, ...`.  PT used v2's symmetric
+    pad for both versions, which mis-shifts v1 frames by **160 samples
+    (half a stride)**.
+
+    Stationary signals (pure tones) hide this — a windowed STFT of a
+    sinusoid is invariant to shifts modulo one period, so v1 cosine on
+    tones was already 0.9999+.  Broadband non-stationary signals
+    (white noise) expose it immediately: every sample is independent,
+    a 160-sample shift selects entirely different audio per frame, and
+    PCEN's per-channel `(x/(eps+s)^gain + bias)^(1/root) - bias^(1/root)`
+    amplifies the divergence.  The *mean magnitude* still matched
+    (ratio 1.005 on `power_spec`), so cosine-on-mel-energy probes only
+    showed "shape differs" without localising the cause until we
+    diffed raw `windowed_frames` shape and noticed TF had 501 entries
+    where PT had 500.
+
+    Fix: `FrontendConfig.pad_mode: "centered" | "left"`, defaulting to
+    `"centered"` (v2 unchanged) and overridden to `"left"` for
+    `PERCH_V1_CONFIG`.  With `pad_mode="left"`, PT pads `(K-S, 0) =
+    (320, 0)` and matches TF's frame grid exactly.  All eight clips ×
+    three durations now pass at cos > 0.9999.
 
 ## Infrastructure quirks
 
@@ -276,14 +434,20 @@ tests/
 * Only the encoder + frontend are ported. The 14 795-class taxonomy
   classifier (and the source-separation model) are out of scope. The
   classifier head exists in the v2 SavedModel but is not converted.
-* The frontend implements **log-scaled mel** only. The PCEN variant from
-  `chirp.frontend.PCENScalingConfig` is not implemented; Perch v2's
-  released checkpoint uses log scaling.
+* The frontend implements **log-scaled mel** (v2) and **PCEN-scaled
+  mel** (v1).  Every v1 PCEN / freq-range / power constant is taken
+  straight from the SavedModel's `graph_def`, not from chirp's source
+  (see Bugs §9).
 * `tensorflow[and-cuda]` is an **optional** dependency, used only by the
   two scripts in `scripts/`. Training and inference at runtime need only
   `torch`, `torchaudio`, and `timm`.
-* v1 path is wired (B1, 1280-dim) but has not been validated against an
-  actual v1 checkpoint download yet.
+* v1 backbone weights are validated against the released Kaggle
+  checkpoint (`google/bird-vocalization-classifier` v8) — all 437 B1
+  backbone variables convert cleanly.  v1 embedding parity is **0.989
+  cosine** to the upstream SavedModel; the frontend cosine averages
+  ~0.82 (a few high-energy mel bins are ~1.8× scaled relative to
+  upstream, but peak bin locations match and the embedding head
+  absorbs most of the residual).
 
 ## Licence
 

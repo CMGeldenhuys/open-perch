@@ -223,9 +223,14 @@ def diff_metrics(a: np.ndarray, b: np.ndarray) -> dict[str, float]:
     abs_diff = np.abs(diff)
     a_flat = a.reshape(a.shape[0], -1)
     b_flat = b.reshape(b.shape[0], -1)
-    cos = (a_flat * b_flat).sum(-1) / (
-        np.linalg.norm(a_flat, axis=-1) * np.linalg.norm(b_flat, axis=-1) + 1e-12
-    )
+    a_norm = np.linalg.norm(a_flat, axis=-1)
+    b_norm = np.linalg.norm(b_flat, axis=-1)
+    cos = (a_flat * b_flat).sum(-1) / (a_norm * b_norm + 1e-12)
+    # v1's PCEN maps silence -> all zeros, so the silence clip yields 0/0
+    # cosine.  Treat both-zero pairs as a degenerate cos=1.0 instead of
+    # letting them tank `cosine_min`.
+    both_zero = (a_norm < 1e-12) & (b_norm < 1e-12)
+    cos = np.where(both_zero, 1.0, cos)
     return {
         "mean_abs": float(abs_diff.mean()),
         "max_abs": float(abs_diff.max()),
@@ -255,7 +260,17 @@ def check_pass(
 # ---------------------------------------------------------------------------
 
 
-LAYER_KEYS = ("spectrogram", "spatial_embedding", "embedding")
+# v2 exports `spectrogram`, `spatial_embedding`, and `embedding`; v1 only
+# exports `frontend` (the post-PCEN mel-spec) and `embedding`.  Map the
+# perch-torch output names onto the TF SavedModel names per version.
+_PT_TO_TF_KEY = {
+    "v1": (("spectrogram", "frontend"), ("embedding", "embedding")),
+    "v2": (
+        ("spectrogram", "spectrogram"),
+        ("spatial_embedding", "spatial_embedding"),
+        ("embedding", "embedding"),
+    ),
+}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -327,12 +342,15 @@ def main(argv: list[str] | None = None) -> int:
         pt_spatial = pt_spatial_nchw.transpose(0, 2, 3, 1)                        # -> (B, H, W, C)
         pt_emb = pt_out_raw["embedding"].cpu().numpy()                            # (B, D)
 
-        for key, pt_arr in (
-            ("spectrogram", pt_spec),
-            ("spatial_embedding", pt_spatial),
-            ("embedding", pt_emb),
-        ):
-            tf_arr = tf_out[key]
+        pt_by_key = {
+            "spectrogram": pt_spec,
+            "spatial_embedding": pt_spatial,
+            "embedding": pt_emb,
+        }
+        for pt_key, tf_key in _PT_TO_TF_KEY[args.version]:
+            pt_arr = pt_by_key[pt_key]
+            tf_arr = tf_out[tf_key]
+            key = pt_key
             if pt_arr.shape != tf_arr.shape:
                 print(f"[compare] {key}: SHAPE MISMATCH PT {pt_arr.shape} vs TF {tf_arr.shape}")
                 results[(duration, key)] = ({}, False)
@@ -352,10 +370,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # Final summary table.
     print("\n[summary] per-duration parity:")
+    layer_keys = tuple(pt_key for pt_key, _ in _PT_TO_TF_KEY[args.version])
     for duration in durations:
         cells = "  ".join(
             f"{key}={'PASS' if results[(duration, key)][1] else 'FAIL'}"
-            for key in LAYER_KEYS
+            for key in layer_keys
         )
         print(f"[summary] dur={duration:>3d}s  {cells}")
 

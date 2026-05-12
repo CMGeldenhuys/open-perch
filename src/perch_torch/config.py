@@ -1,25 +1,57 @@
 """Configuration dataclasses for Perch v1 and v2.
 
-The frontend parameters come straight from
-`chirp/models/perch_2.py::EmbeddingModel` and Hamer et al. 2023:
-
-    MelSpectrogram(features=128, kernel_size=640, stride=320,
-                   sample_rate=32_000, freq_range=(60, 16_000),
-                   power=1.0, nfft=1024,
-                   scaling_config=LogScalingConfig(floor=1e-2, offset=0.0,
-                                                  scalar=0.1))
-
-v1 and v2 share the frontend; only the EfficientNet variant and embedding
-dimension differ.
+Frontend parameters come from ``chirp/configs/baseline.py`` (v1, B1) and
+``chirp/configs/perch_2.py`` (v2, B3), both via
+``chirp/models/frontend.py``.  v1 and v2 share most STFT/mel parameters
+but differ in number of mel bins, low-frequency cutoff, and -- most
+significantly -- magnitude scaling (PCEN for v1; log for v2).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, Union
 
 
 PerchVersion = Literal["v1", "v2"]
+
+
+@dataclass(frozen=True)
+class LogScalingConfig:
+    """Log-domain magnitude scaling: ``y = scalar * log(max(x, floor) + offset)``.
+
+    Chirp's ``LogScalingConfig`` defaults to ``floor=1e-2``, but the
+    released Perch v2 checkpoint was trained with ``floor=1e-5`` (the
+    silence value of the SavedModel's ``spectrogram`` output is
+    ``0.1 * log(1e-5) ≈ -1.1513``, confirming this).
+    """
+
+    floor: float = 1e-5
+    offset: float = 0.0
+    scalar: float = 0.1
+
+
+@dataclass(frozen=True)
+class PCENScalingConfig:
+    """Per-Channel Energy Normalization (Wang et al., 2017).
+
+    Approximates the EMA smoothing with a fixed-width depthwise
+    convolution (``conv_width``) for JIT/export compatibility.  This is
+    the variant used by Perch v1 via chirp's ``get_new_pcen_melspec_config``.
+    """
+
+    smoothing_coef: float = 0.01
+    gain: float = 0.8
+    bias: float = 0.01
+    root: float = 4.0
+    eps: float = 1e-6
+    conv_width: int = 256
+
+
+ScalingConfig = Union[LogScalingConfig, PCENScalingConfig]
+
+
+FramePadMode = Literal["centered", "left"]
 
 
 @dataclass(frozen=True)
@@ -33,26 +65,37 @@ class FrontendConfig:
     freq_min: float = 60.0
     freq_max: float = 16_000.0
     power: float = 1.0            # energy spec; sqrt of power
-    # The chirp LogScalingConfig dataclass defaults to floor=1e-2, but the
-    # actual Perch v2 training config used floor=1e-5 (see
-    # chirp/train_tests/pipeline_test.py:332).  Empirically the released TF
-    # checkpoint's spectrogram output bottoms out at 0.1*log(1e-5)=-1.151,
-    # confirming this.
-    log_floor: float = 1e-5
-    log_offset: float = 0.0
-    log_scalar: float = 0.1
+    scaling: ScalingConfig = field(default_factory=LogScalingConfig)
+    # ``"centered"``: pad ``(K-S)/2`` zeros on each side (v2 default).
+    # ``"left"``: pad ``K-S`` zeros on the LEFT only.  Matches chirp v1's
+    # ``conv_general_dilated_patches('SAME')`` lowering, which JAX
+    # computes with ``pad_total = K`` and then ``StridedSlice`` drops the
+    # last frame — equivalent to left-only pad ``K-S`` with no right pad.
+    pad_mode: FramePadMode = "centered"
 
     @property
     def num_samples(self) -> int:
         return int(round(self.sample_rate * self.duration_seconds))
 
     @property
+    def pad_left(self) -> int:
+        if self.pad_mode == "left":
+            return self.kernel_size - self.stride
+        return (self.kernel_size - self.stride) // 2
+
+    @property
+    def pad_right(self) -> int:
+        if self.pad_mode == "left":
+            return 0
+        return (self.kernel_size - self.stride) // 2
+
+    @property
     def num_frames(self) -> int:
-        # Conv-style framing with (kernel_size - stride)/2 zero-pad each side.
-        # Output count: (N + 2P - K) / S + 1.  For Perch v2 this is exactly
-        # (160000 + 320 - 640)/320 + 1 = 500.
-        pad = (self.kernel_size - self.stride) // 2
-        return (self.num_samples + 2 * pad - self.kernel_size) // self.stride + 1
+        return (
+            (self.num_samples + self.pad_left + self.pad_right - self.kernel_size)
+            // self.stride
+            + 1
+        )
 
 
 @dataclass(frozen=True)
@@ -64,11 +107,56 @@ class PerchConfig:
     frontend: FrontendConfig = field(default_factory=FrontendConfig)
 
 
+# v1's frontend uses PCEN scaling, 160 mel bins, and a 50 Hz lower edge --
+# all from chirp's ``presets.get_new_pcen_melspec_config``.  STFT params
+# (kernel=640, stride=320, n_fft=1024) match v2 because both presets call
+# ``get_melspec_defaults`` with ``sample_rate_hz=32000`` and
+# ``frame_rate_hz=100``.
 PERCH_V1_CONFIG = PerchConfig(
     version="v1",
     timm_model="tf_efficientnet_b1",
     embedding_dim=1280,
     drop_path_rate=0.2,
+    # Frontend hyperparameters were recovered from the v1 Kaggle
+    # SavedModel's graph_def, NOT from chirp's source.  Chirp's
+    # `get_bio_pcen_melspec_config` (the closest public preset)
+    # disagrees on every PCEN parameter.  Extraction notes:
+    #   - smoothing_coef: kernel `Const_17` = [1, 0.9, 0.81, ...] -> γ=0.1
+    #   - gain:   `_magnitude_scale/.../Pow` exponent = 0.5
+    #   - bias:   `_magnitude_scale/.../AddV2` constant = 2.0
+    #   - root:   `_magnitude_scale/.../Pow_1` exponent = 0.5  (so root=2)
+    #   - eps:    `_magnitude_scale/.../AddV2` constant = 1e-6
+    #   - bias^(1/root): `_magnitude_scale/.../Sub` constant = √2 ✓
+    # power=2 (power spectrum) recovered from the binary: the einsum
+    # before the mel matrix consumes `Pow(ComplexAbs(stft), 2.0)`, not
+    # the magnitude.  v2 uses magnitude (power=1) so the global default
+    # in ``FrontendConfig`` stays at 1.0.
+    frontend=FrontendConfig(
+        power=2.0,
+        n_mels=160,
+        # chirp's ``SimpleMelspec`` frames with ``conv_general_dilated_patches('SAME')``,
+        # which on (audio=160000, K=640, S=320) yields 501 windowed frames with
+        # ``pad_total=640`` (320 each side); a ``StridedSlice`` then drops the
+        # last frame.  Equivalent to left-only pad of K-S=320 — see Bugs §11.
+        pad_mode="left",
+        # Recovered from the binary's `linear_to_mel_weight_matrix`
+        # Const chain: the Cast inputs to the band-edge `log1p(f/700)`
+        # are 60 (int32) and 10000 (int32).  Chirp's public
+        # `get_bio_pcen_melspec_config` says (50, 16000) -- another
+        # source-vs-binary disagreement.  A 1 kHz tone peaks at mel bin
+        # 48 in the TF SavedModel, which matches (60, 10000) and
+        # disagrees with (50, 16000) (would peak at bin 41).
+        freq_min=60.0,
+        freq_max=10_000.0,
+        scaling=PCENScalingConfig(
+            smoothing_coef=0.1,
+            gain=0.5,
+            bias=2.0,
+            root=2.0,
+            eps=1e-6,
+            conv_width=256,
+        ),
+    ),
 )
 
 
