@@ -101,12 +101,15 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
         # The Kaggle "variation" slug differs from the perch-torch version
         # string: v1 was published under the model's own slug
         # (`bird-vocalization-classifier`) before the v2 release introduced
-        # a separate `perch_v2` variation.
-        slug = path or (
-            "google/bird-vocalization-classifier/tensorFlow2/perch_v2"
-            if version == "v2"
-            else "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier"
-        )
+        # a separate `perch_v2` variation; surfperch lives at its own model.
+        if path is not None:
+            slug = path
+        elif version == "v2":
+            slug = "google/bird-vocalization-classifier/tensorFlow2/perch_v2"
+        elif version == "surfperch":
+            slug = "google/surfperch/tensorFlow2/1"
+        else:
+            slug = "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier"
         return Path(kagglehub.model_download(slug))
 
     raise SystemExit(f"Unknown --source: {source!r}")
@@ -311,7 +314,7 @@ def load_tf_variables_indexed(
     # Sanity-check the boundary shapes: index 0 must be the Head BN
     # (matches embedding_dim for the version), and the last index must be
     # the Stem conv kernel (3, 3, 1, 32).
-    expected_head_dim = 1280 if version == "v1" else 1536
+    expected_head_dim = 1280 if _arch_for(version) == "v1" else 1536
     if indexed[0][2] != (expected_head_dim,):
         raise SystemExit(
             f"v1 layout sanity check failed: expected index 0 to be "
@@ -349,7 +352,7 @@ def load_tf_variables(
     savedmodel_dir: Path, version: PerchVersion
 ) -> list[ParsedVar]:
     """Dispatch to the named (v2) or indexed (v1) loader based on the export."""
-    if version == "v1":
+    if _arch_for(version) == "v1":
         return load_tf_variables_indexed(savedmodel_dir, version)
     return load_tf_variables_named(savedmodel_dir)
 
@@ -368,10 +371,24 @@ def _stage_repeats(depth_mult: float) -> list[int]:
     return [int(math.ceil(r * depth_mult)) for r in _BASE_REPEATS]
 
 
-def _depth_mult_for(version: PerchVersion) -> float:
-    if version == "v1":
-        return 1.1   # tf_efficientnet_b1
+def _arch_for(version: PerchVersion) -> str:
+    """Architecture-class dispatch.  SurfPerch shares v1's B1 backbone and
+    indexed-variable SavedModel export, differing only in frontend params and
+    learned weights — so route it through the v1 codepath everywhere except
+    the user-facing PerchConfig identity.
+    """
+    if version in ("v1", "surfperch"):
+        return "v1"
     if version == "v2":
+        return "v2"
+    raise ValueError(version)
+
+
+def _depth_mult_for(version: PerchVersion) -> float:
+    arch = _arch_for(version)
+    if arch == "v1":
+        return 1.1   # tf_efficientnet_b1
+    if arch == "v2":
         return 1.4   # tf_efficientnet_b3
     raise ValueError(version)
 
@@ -607,7 +624,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=(__doc__ or "Convert Perch SavedModel to PyTorch.").splitlines()[0]
     )
-    p.add_argument("--version", choices=("v1", "v2"), required=True)
+    p.add_argument("--version", choices=("v1", "v2", "surfperch"), required=True)
     p.add_argument("--source", choices=("hf", "kaggle", "local"), required=True)
     p.add_argument(
         "--path",

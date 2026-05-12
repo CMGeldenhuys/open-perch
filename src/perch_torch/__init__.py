@@ -11,6 +11,7 @@ included.
 """
 
 from perch_torch.config import (
+    PERCH_SURFPERCH_CONFIG,
     PERCH_V1_CONFIG,
     PERCH_V2_CONFIG,
     FrontendConfig,
@@ -27,6 +28,7 @@ __all__ = [
     "PerchConfig",
     "PERCH_V1_CONFIG",
     "PERCH_V2_CONFIG",
+    "PERCH_SURFPERCH_CONFIG",
     "perch_config",
     "MelSpectrogramFrontend",
     "EfficientNetBackbone",

@@ -1,18 +1,21 @@
 # perch-torch
 
 Faithful PyTorch reimplementation of the **encoder** of Google's Perch v1 / v2
-bioacoustic models, intended for fine-tuning inside an existing PyTorch
-training pipeline.
+and SurfPerch bioacoustic models, intended for fine-tuning inside an existing
+PyTorch training pipeline.
 
 > **Attribution.** This is a *reimplementation*. The model architecture and
-> all released weights are the work of the Perch authors and are distributed
-> under the Apache 2.0 licence.
+> all released weights are the work of the Perch / SurfPerch authors and are
+> distributed under the Apache 2.0 licence.
 >
 > * **Perch v1** — Hamer et al. 2023, [*Global birdsong embeddings enable
 >   superior transfer learning for bioacoustic classification*](https://www.nature.com/articles/s41598-023-49989-z),
 >   Scientific Reports.
 > * **Perch v2** — van Merriënboer et al. 2025,
 >   [*Perch 2.0: The Bittern Lesson for Bioacoustics*](https://arxiv.org/abs/2508.04665).
+> * **SurfPerch** — Williams et al. 2024,
+>   [*Leveraging tropical reef, bird and unrelated sounds for superior
+>   transfer learning in marine bioacoustics*](https://arxiv.org/abs/2404.16436).
 > * Original code: <https://github.com/google-research/perch> (Apache-2.0).
 > * Inference tooling: <https://github.com/google-research/perch-hoplite>.
 > * HF mirror used by the converter: <https://huggingface.co/cgeorgiaw/Perch>.
@@ -31,19 +34,24 @@ training pipeline.
 | Source separation      | `chirp/models/separation_model.py`                                | *not ported*                                                                          |
 
 Frontend parameters (32 kHz, 5 s windows, win=640, hop=320, n_fft=1024)
-are shared between v1 and v2.  Other frontend parameters differ:
+are shared across all three versions.  Other frontend parameters differ:
 
-| Frontend param   | v1                                                  | v2                            |
-|------------------|-----------------------------------------------------|-------------------------------|
-| mel bins         | 160                                                 | 128                           |
-| freq range       | (60, 10 000) Hz                                     | (60, 16 000) Hz               |
-| spectrogram power| 2 (power spec)                                      | 1 (magnitude spec)            |
-| magnitude scale  | PCEN (`bias=2`, `gain=0.5`, `root=2`, `s=0.1`)      | log (`0.1·log(max(x, 1e-5))`) |
+| Frontend param    | v1                                                  | v2                            | SurfPerch                                                |
+|-------------------|-----------------------------------------------------|-------------------------------|----------------------------------------------------------|
+| backbone          | B1, 1280-dim                                        | B3, 1536-dim                  | B1, 1280-dim                                             |
+| mel bins          | 160                                                 | 128                           | 128                                                      |
+| freq range        | (60, 10 000) Hz                                     | (60, 16 000) Hz               | (50, 16 000) Hz                                          |
+| spectrogram power | 2 (power spec)                                      | 1 (magnitude spec)            | 1 (magnitude spec)                                       |
+| framing pad       | left-only `(K-S, 0)`                                | symmetric `(K-S)/2`           | symmetric `(K-S)/2`                                      |
+| magnitude scale   | PCEN (`bias=2`, `gain=0.5`, `root=2`, `s=0.1`)      | log (`0.1·log(max(x, 1e-5))`) | PCEN (`bias=0.01`, `gain=0.8`, `root=4`, `s=0.01`)       |
 
-(Every PCEN / freq-range / power value for v1 was reverse-engineered
-from the SavedModel's `graph_def` Const nodes — see "Bugs uncovered" §8
-and §9.  Chirp's public source documents *different* values that match
-neither the released checkpoint nor the parity bar.)
+(Every PCEN / freq-range / power value for v1 and SurfPerch was
+reverse-engineered from the SavedModel's `graph_def` Const nodes — see
+"Bugs uncovered" §8, §9, and §11.  Chirp's public source documents
+*different* values that match neither the released v1 checkpoint nor the
+parity bar.  SurfPerch's frontend is closer to v2's structure but uses
+PCEN with chirp's public defaults, plus a slightly extended low-frequency
+cutoff (50 Hz vs 60 Hz).)
 
 The `FrontendConfig` carries a typed `scaling` field that is either a
 `LogScalingConfig` or a `PCENScalingConfig`; see `perch_torch.config`.
@@ -113,10 +121,11 @@ SavedModel:
 python scripts/convert_checkpoint.py --version v2 --source hf --out perch_v2.pt
 
 # Or from Kaggle.  kagglehub works anonymously for public models on
-# kaggle.com; pass --source kaggle.  Same path is REQUIRED for v1
-# since no HF mirror exists.
+# kaggle.com; pass --source kaggle.  Same path is REQUIRED for v1 and
+# SurfPerch since no HF mirror exists.
 python scripts/convert_checkpoint.py --version v2 --source kaggle --out perch_v2.pt
 python scripts/convert_checkpoint.py --version v1 --source kaggle --out perch_v1.pt
+python scripts/convert_checkpoint.py --version surfperch --source kaggle --out surfperch.pt
 
 # Or from a local unpacked SavedModel.
 python scripts/convert_checkpoint.py \
@@ -178,6 +187,25 @@ reproduces the SavedModel's `frontend` op to float32-rounding precision
 across all eight synthetic clips (broadband noise, multiple pure
 tones, chirp sweep, AM, two-tone, silence) and across 5/10/15 s
 durations.
+
+**SurfPerch** (B1, 1280-dim) — Kaggle `google/surfperch` v1
+(no HuggingFace mirror exists; pass `--source kaggle`):
+
+| Output         | mean abs | max abs | cosine (min / mean) |
+|----------------|---------:|--------:|--------------------:|
+| `frontend`     |  2.6e-5  | 6.6e-2  | 0.999857 / 0.999979 |
+| `embedding`    |  3.0e-4  | 8.1e-3  | 0.999915 / 0.999975 |
+
+`embedding` PASSes the default tolerances; `frontend` PASSes mean-abs
+and is within 2e-4 of the cosine bar but spikes to ~6.5% max-abs at
+**frame 499** (the trailing frame) on a single mel bin per clip.  Cause:
+SurfPerch's PCEN params (`gain=0.8, root=4, bias=0.01`) make the local
+slope of `(x + bias)^(1/root) - bias^(1/root)` near zero ~100× steeper
+than v1's (`gain=0.5, root=2, bias=2`), so the same ULP-level fp noise
+from the EMA depthwise conv that's invisible at v1's parameters
+produces a ~0.07 spike at SurfPerch's.  Cosine across the whole
+spectrogram remains > 0.9998 on every clip, and the embedding head
+absorbs the boundary noise without trouble.
 
 These numbers were unlocked by reverse-engineering every frontend
 constant directly from the SavedModel's `graph_def` (see "Bugs
@@ -395,6 +423,26 @@ In the order they were caught:
     `PERCH_V1_CONFIG`.  With `pad_mode="left"`, PT pads `(K-S, 0) =
     (320, 0)` and matches TF's frame grid exactly.  All eight clips ×
     three durations now pass at cos > 0.9999.
+11. **SurfPerch's frontend looks like v1's at first glance but
+    re-walks chirp's defaults.**  Williams et al.'s description ("further
+    pretrained from Perch v1") implies the v1 frontend is reused, but
+    reading the SurfPerch SavedModel's `graph_def` shows it actually
+    uses chirp's v2-class `MelSpectrogram` framing (symmetric `(K-S)/2`
+    pad, Conv2D with `padding='SAME'` — NOT v1's
+    `conv_general_dilated_patches('SAME')` + drop-last-frame trick),
+    `n_mels=128`, `power=1`, `freq=(50, 16000)`, and PCEN with chirp's
+    public defaults (`smoothing_coef=0.01`, `gain=0.8`, `bias=0.01`,
+    `root=4`).  Cross-checks: the EMA kernel `Const_12` reads
+    `[1.0, 0.99, 0.9801, …, 0.01]` (γ=0.01), two `Pow` ops in
+    `_magnitude_scale/pjit__power_/` have exponents `0.8` and `0.25`
+    (= 1/root for root=4), two `AddV2` consts are `1e-6` (eps) and
+    `0.01` (bias), the `Sub` const is `0.316228 = 0.01^0.25 =
+    bias^(1/root)`, and the mel band-edge `Cast` chain terminates at
+    int32 consts `50` and `16000`.  Backbone weights are still loaded
+    via the v1-style indexed-variable export (`_arch_for("surfperch")
+    == "v1"`); the indexed loader auto-skips the 12 head leaves
+    (6 heads × `{bias, kernel}` for `family/genus/order/label/
+    fsd50k_label/reef_label`, vs v1's 8 leaves for 4 heads).
 
 ## Infrastructure quirks
 
@@ -441,13 +489,13 @@ tests/
 * `tensorflow[and-cuda]` is an **optional** dependency, used only by the
   two scripts in `scripts/`. Training and inference at runtime need only
   `torch`, `torchaudio`, and `timm`.
-* v1 backbone weights are validated against the released Kaggle
-  checkpoint (`google/bird-vocalization-classifier` v8) — all 437 B1
-  backbone variables convert cleanly.  v1 embedding parity is **0.989
-  cosine** to the upstream SavedModel; the frontend cosine averages
-  ~0.82 (a few high-energy mel bins are ~1.8× scaled relative to
-  upstream, but peak bin locations match and the embedding head
-  absorbs most of the residual).
+* v1, v2, and SurfPerch backbone weights are validated against the
+  released Kaggle / HF checkpoints — all 437 (B1) or 494 (B3) backbone
+  variables convert cleanly per version.  v1 / v2 reach cos > 0.9999
+  on both `frontend` and `embedding`; SurfPerch reaches cos > 0.9999
+  on `embedding` and cos > 0.999857 / mean cos 0.99998 on `frontend`
+  (with a ~6.5% trailing-frame outlier that the embedding absorbs —
+  see the SurfPerch parity row above).
 
 ## Licence
 

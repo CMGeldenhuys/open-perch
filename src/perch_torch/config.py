@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal, Union
 
 
-PerchVersion = Literal["v1", "v2"]
+PerchVersion = Literal["v1", "v2", "surfperch"]
 
 
 @dataclass(frozen=True)
@@ -168,9 +168,38 @@ PERCH_V2_CONFIG = PerchConfig(
 )
 
 
+# SurfPerch (Williams et al. 2024, arxiv.org/abs/2404.16436) shares the B1
+# encoder topology with v1 but uses a different frontend recovered from the
+# Kaggle SavedModel `google/surfperch/tensorFlow2/1` graph_def:
+#   - n_mels=128 (mel linspace = 129 edge points), freq=(50, 16000) Hz
+#   - power=1.0 (einsum input is `Sqrt(real² + imag²)`, the magnitude)
+#   - pad_mode="centered" (Conv2D op with padding='SAME' lowers to TF's
+#     symmetric (K-S)/2 split — different from v1's `SimpleMelspec`, which
+#     uses `lax.conv_general_dilated_patches('SAME')` plus a StridedSlice
+#     drop-last, equivalent to left-only K-S pad).  So SurfPerch's framing
+#     matches chirp's v2-class `MelSpectrogram`, not v1's.
+#   - PCEN with chirp's public defaults: smoothing_coef=0.01, gain=0.8,
+#     bias=0.01, root=4, eps=1e-6, conv_width=256 (matches `PCENScalingConfig`
+#     defaults; cross-checked: EMA kernel Const_12 is [1, 0.99, 0.99², …, 0.01]
+#     → 1-γ=0.99; pow exponents 0.8 and 0.25 = 1/root for root=4; AddV2 consts
+#     1e-6 and 0.01; Sub const 0.316228 = 0.01^0.25 = bias^(1/root)).
+PERCH_SURFPERCH_CONFIG = PerchConfig(
+    version="surfperch",
+    timm_model="tf_efficientnet_b1",
+    embedding_dim=1280,
+    drop_path_rate=0.2,
+    frontend=FrontendConfig(
+        freq_min=50.0,
+        scaling=PCENScalingConfig(),
+    ),
+)
+
+
 def perch_config(version: PerchVersion) -> PerchConfig:
     if version == "v1":
         return PERCH_V1_CONFIG
     if version == "v2":
         return PERCH_V2_CONFIG
+    if version == "surfperch":
+        return PERCH_SURFPERCH_CONFIG
     raise ValueError(f"Unknown Perch version: {version!r}")

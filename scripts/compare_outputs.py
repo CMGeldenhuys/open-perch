@@ -260,9 +260,10 @@ def check_pass(
 # ---------------------------------------------------------------------------
 
 
-# v2 exports `spectrogram`, `spatial_embedding`, and `embedding`; v1 only
-# exports `frontend` (the post-PCEN mel-spec) and `embedding`.  Map the
-# perch-torch output names onto the TF SavedModel names per version.
+# v2 exports `spectrogram`, `spatial_embedding`, and `embedding`; v1 and
+# surfperch only export `frontend` (the post-PCEN mel-spec) and `embedding`
+# (plus several taxonomy/label heads we ignore).  Map the perch-torch output
+# names onto the TF SavedModel names per version.
 _PT_TO_TF_KEY = {
     "v1": (("spectrogram", "frontend"), ("embedding", "embedding")),
     "v2": (
@@ -270,6 +271,7 @@ _PT_TO_TF_KEY = {
         ("spatial_embedding", "spatial_embedding"),
         ("embedding", "embedding"),
     ),
+    "surfperch": (("spectrogram", "frontend"), ("embedding", "embedding")),
 }
 
 
@@ -277,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         description=(__doc__ or "Compare Perch TF vs PT.").splitlines()[0]
     )
-    p.add_argument("--version", choices=("v1", "v2"), required=True)
+    p.add_argument("--version", choices=("v1", "v2", "surfperch"), required=True)
     p.add_argument("--tf-path", required=True, help="Path to TF SavedModel directory.")
     p.add_argument("--pt-weights", required=True, help="Path to converted .pt file.")
     p.add_argument("--audio", help="Optional .wav appended to the synthetic batch.")
