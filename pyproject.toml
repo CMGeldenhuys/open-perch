@@ -1,17 +1,47 @@
 [project]
 name = "open-perch"
 version = "0.1.0"
-description = "Faithful PyTorch reimplementation of Google's Perch v1/v2 bioacoustic embedder (encoder + mel-spec frontend) for fine-tuning. Reimplementation; original weights belong to the Perch authors."
+description = "Faithful PyTorch reimplementation of Google's Perch v1/v2 and SurfPerch bioacoustic embedders (encoder + mel-spec frontend) for fine-tuning. Reimplementation; original weights belong to the Perch authors."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-authors = [{ name = "Perch-Torch contributors" }]
+authors = [{ name = "CM Geldenhuys", email = "cmgeldenhuys@sun.ac.za" }]
+keywords = [
+    "bioacoustics",
+    "birdsong",
+    "perch",
+    "surfperch",
+    "embeddings",
+    "pytorch",
+    "audio",
+    "efficientnet",
+    "transfer-learning",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
 dependencies = [
     "torch>=2.2",
     "torchaudio>=2.2",
     "timm>=1.0.0",
     "numpy>=1.24",
 ]
+
+[project.urls]
+Homepage = "https://github.com/CMGeldenhuys/open-perch"
+Repository = "https://github.com/CMGeldenhuys/open-perch"
+Issues = "https://github.com/CMGeldenhuys/open-perch/issues"
 
 [project.optional-dependencies]
 conversion = [
