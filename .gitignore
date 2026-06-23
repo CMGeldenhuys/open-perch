@@ -11,3 +11,4 @@ dist/
 checkpoints/
 saved_model/
 .uv/
+.ipynb_checkpoints/
