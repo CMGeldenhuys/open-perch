@@ -24,7 +24,7 @@ import timm
 import torch
 from torch import Tensor, nn
 
-from perch_torch.config import PerchConfig
+from open_perch.config import PerchConfig
 
 
 @dataclass

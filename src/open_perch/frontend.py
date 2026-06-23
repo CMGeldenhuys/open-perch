@@ -31,7 +31,7 @@ import math
 import torch
 from torch import Tensor, nn
 
-from perch_torch.config import (
+from open_perch.config import (
     FrontendConfig,
     LogScalingConfig,
     PCENScalingConfig,

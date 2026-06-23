@@ -6,12 +6,12 @@ import math
 
 import torch
 
-from perch_torch.config import (
+from open_perch.config import (
     FrontendConfig,
     LogScalingConfig,
     PERCH_V1_CONFIG,
 )
-from perch_torch.frontend import (
+from open_perch.frontend import (
     MelSpectrogramFrontend,
     _pcen_ema_kernel,
     linear_to_mel_weight_matrix,

@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from perch_torch.backbone import EfficientNetBackbone
-from perch_torch.config import PERCH_V1_CONFIG, PERCH_V2_CONFIG
+from open_perch.backbone import EfficientNetBackbone
+from open_perch.config import PERCH_V1_CONFIG, PERCH_V2_CONFIG
 
 
 def test_b3_spatial_and_pool_shapes() -> None:

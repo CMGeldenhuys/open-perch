@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import torch
 
-from perch_torch.config import perch_config
-from perch_torch.model import PerchModel
+from open_perch.config import perch_config
+from open_perch.model import PerchModel
 
 
 def test_perch_v2_forward_shapes() -> None:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Numerical similarity test: TF Perch SavedModel vs perch-torch.
+"""Numerical similarity test: TF Perch SavedModel vs open-perch.
 
 Runs synthetic audio clips of varying duration through both implementations
 and reports per-tensor diffs.  The model itself consumes fixed 5 s windows
@@ -53,8 +53,8 @@ import torch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from perch_torch.checkpoints import load_perch  # noqa: E402
-from perch_torch.config import perch_config  # noqa: E402
+from open_perch.checkpoints import load_perch  # noqa: E402
+from open_perch.config import perch_config  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +182,7 @@ def tf_load_sig(savedmodel_dir: Path):
         import tensorflow as tf
     except ImportError as e:
         raise SystemExit(
-            "tensorflow not installed.  `uv pip install perch-torch[conversion]`."
+            "tensorflow not installed.  `uv pip install open-perch[conversion]`."
         ) from e
 
     obj = tf.saved_model.load(str(savedmodel_dir))
@@ -262,7 +262,7 @@ def check_pass(
 
 # v2 exports `spectrogram`, `spatial_embedding`, and `embedding`; v1 and
 # surfperch only export `frontend` (the post-PCEN mel-spec) and `embedding`
-# (plus several taxonomy/label heads we ignore).  Map the perch-torch output
+# (plus several taxonomy/label heads we ignore).  Map the open-perch output
 # names onto the TF SavedModel names per version.
 _PT_TO_TF_KEY = {
     "v1": (("spectrogram", "frontend"), ("embedding", "embedding")),

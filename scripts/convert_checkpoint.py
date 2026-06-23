@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Convert a Perch TF SavedModel to a perch-torch PyTorch state_dict.
+"""Convert a Perch TF SavedModel to a open-perch PyTorch state_dict.
 
 The Perch v2 export ships with fully semantic variable names of the form
 ``params.embedding_model.backbone.{Module}.{Submodule}.{leaf}``, so we map
@@ -56,8 +56,8 @@ import torch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from perch_torch.config import PerchConfig, PerchVersion, perch_config  # noqa: E402
-from perch_torch.model import PerchModel  # noqa: E402
+from open_perch.config import PerchConfig, PerchVersion, perch_config  # noqa: E402
+from open_perch.model import PerchModel  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +76,7 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
             from huggingface_hub import snapshot_download
         except ImportError as e:
             raise SystemExit(
-                "huggingface_hub not installed.  `uv pip install perch-torch[conversion]`."
+                "huggingface_hub not installed.  `uv pip install open-perch[conversion]`."
             ) from e
         if path is None and version == "v1":
             # `cgeorgiaw/Perch` hosts the v2 SavedModel only.  There is no
@@ -96,9 +96,9 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
             import kagglehub
         except ImportError as e:
             raise SystemExit(
-                "kagglehub not installed.  `uv pip install perch-torch[conversion]`."
+                "kagglehub not installed.  `uv pip install open-perch[conversion]`."
             ) from e
-        # The Kaggle "variation" slug differs from the perch-torch version
+        # The Kaggle "variation" slug differs from the open-perch version
         # string: v1 was published under the model's own slug
         # (`bird-vocalization-classifier`) before the v2 release introduced
         # a separate `perch_v2` variation; surfperch lives at its own model.
@@ -146,7 +146,7 @@ def load_tf_variables_named(savedmodel_dir: Path) -> list[ParsedVar]:
         import tensorflow as tf
     except ImportError as e:
         raise SystemExit(
-            "tensorflow not installed.  `uv pip install perch-torch[conversion]`."
+            "tensorflow not installed.  `uv pip install open-perch[conversion]`."
         ) from e
 
     print(f"[tf] loading SavedModel from {savedmodel_dir}", flush=True)
@@ -279,7 +279,7 @@ def load_tf_variables_indexed(
         import tensorflow as tf
     except ImportError as e:
         raise SystemExit(
-            "tensorflow not installed.  `uv pip install perch-torch[conversion]`."
+            "tensorflow not installed.  `uv pip install open-perch[conversion]`."
         ) from e
 
     print(f"[tf] loading SavedModel from {savedmodel_dir}", flush=True)
@@ -656,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[convert] wrote {out_path} ({len(state_dict)} tensors)")
 
     if args.strict_load:
-        from perch_torch.checkpoints import load_perch
+        from open_perch.checkpoints import load_perch
         # strict=False because frontend buffers + num_batches_tracked are
         # not part of state_dict and not part of TF either.
         model = load_perch(cfg, weights_path=out_path, strict=False)

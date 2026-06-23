@@ -10,7 +10,7 @@ fine-tuned in PyTorch training pipelines.  Classification heads are not
 included.
 """
 
-from perch_torch.config import (
+from open_perch.config import (
     PERCH_SURFPERCH_CONFIG,
     PERCH_V1_CONFIG,
     PERCH_V2_CONFIG,
@@ -18,10 +18,10 @@ from perch_torch.config import (
     PerchConfig,
     perch_config,
 )
-from perch_torch.frontend import MelSpectrogramFrontend
-from perch_torch.backbone import EfficientNetBackbone
-from perch_torch.model import PerchModel, PerchOutputs, PerchOutputsFull
-from perch_torch.checkpoints import load_perch
+from open_perch.frontend import MelSpectrogramFrontend
+from open_perch.backbone import EfficientNetBackbone
+from open_perch.model import PerchModel, PerchOutputs, PerchOutputsFull
+from open_perch.checkpoints import load_perch
 
 __all__ = [
     "FrontendConfig",

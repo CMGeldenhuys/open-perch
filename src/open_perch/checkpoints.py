@@ -12,8 +12,8 @@ from typing import Any
 
 import torch
 
-from perch_torch.config import PerchConfig, PerchVersion, perch_config
-from perch_torch.model import PerchModel
+from open_perch.config import PerchConfig, PerchVersion, perch_config
+from open_perch.model import PerchModel
 
 
 def load_perch(

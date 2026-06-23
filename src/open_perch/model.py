@@ -7,15 +7,15 @@ from typing import TypedDict
 import torch
 from torch import Tensor, nn
 
-from perch_torch.backbone import BackboneOutputs, EfficientNetBackbone
-from perch_torch.config import (
+from open_perch.backbone import BackboneOutputs, EfficientNetBackbone
+from open_perch.config import (
     PERCH_V1_CONFIG,
     PERCH_V2_CONFIG,
     PerchConfig,
     PerchVersion,
     perch_config,
 )
-from perch_torch.frontend import MelSpectrogramFrontend
+from open_perch.frontend import MelSpectrogramFrontend
 
 
 class PerchOutputs(TypedDict, total=True):
