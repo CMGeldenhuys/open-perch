@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    name: Build distribution
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.meta.outputs.channel }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history + branches for branch detection
+
+      - name: Determine channel and version
+        id: meta
+        run: |
+          set -euo pipefail
+          BASE="${GITHUB_REF_NAME#v}" # v1.2.3 -> 1.2.3
+          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          BRANCHES="$(git branch -r --contains "${GITHUB_SHA}" | sed 's# *origin/##')"
+          echo "Branches containing ${GITHUB_SHA}:"; echo "${BRANCHES}"
+          if echo "${BRANCHES}" | grep -qx master; then
+            CHANNEL=stable; VERSION="${BASE}"
+          elif echo "${BRANCHES}" | grep -qx develop; then
+            CHANNEL=beta;   VERSION="${BASE}b${GITHUB_RUN_NUMBER}"
+          else
+            CHANNEL=alpha;  VERSION="${BASE}a${GITHUB_RUN_NUMBER}"
+          fi
+          echo "channel=${CHANNEL}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved channel=${CHANNEL} version=${VERSION}"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Build
+        env:
+          # hatch-vcs (via setuptools-scm) honors the generic override; the per-dist
+          # variant is kept as harmless future-proofing in case dist_name passthrough lands.
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.meta.outputs.version }}
+          SETUPTOOLS_SCM_PRETEND_VERSION_FOR_OPEN_PERCH: ${{ steps.meta.outputs.version }}
+        run: uv build
+
+      - name: Check metadata
+        run: uvx twine check dist/*
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build
+    if: needs.build.outputs.channel == 'stable'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/open-perch
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs: build
+    if: needs.build.outputs.channel == 'beta' || needs.build.outputs.channel == 'alpha'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/open-perch
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  github-release:
+    name: GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: ${{ needs.build.outputs.channel != 'stable' }}
+          generate_release_notes: true
