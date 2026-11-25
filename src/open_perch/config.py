@@ -10,8 +10,7 @@ significantly -- magnitude scaling (PCEN for v1; log for v2).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Union
-
+from typing import Literal
 
 PerchVersion = Literal["v1", "v2", "surfperch"]
 
@@ -48,7 +47,7 @@ class PCENScalingConfig:
     conv_width: int = 256
 
 
-ScalingConfig = Union[LogScalingConfig, PCENScalingConfig]
+ScalingConfig = LogScalingConfig | PCENScalingConfig
 
 
 FramePadMode = Literal["centered", "left"]

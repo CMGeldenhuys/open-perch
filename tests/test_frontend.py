@@ -7,9 +7,9 @@ import math
 import torch
 
 from open_perch.config import (
+    PERCH_V1_CONFIG,
     FrontendConfig,
     LogScalingConfig,
-    PERCH_V1_CONFIG,
 )
 from open_perch.frontend import (
     MelSpectrogramFrontend,
