@@ -170,9 +170,11 @@ def resample(
           ``scipy.signal.resample_poly`` (Kaiser window, beta 5, constant
           padding), which is what Perch's wrapper uses via
           ``librosa.resample(res_type='polyphase')``.  Matches scipy to
-          float64 rounding (~1e-15), runs on ``audio``'s device.
+          float64 rounding (~1e-15 measured; the tests assert <= 1e-10),
+          runs on ``audio``'s device and is differentiable.
         * ``"scipy"``: ``scipy.signal.resample_poly`` itself, on CPU numpy
-          (needs the ``[scipy]`` extra).  The exact reference.
+          (needs the ``[scipy]`` extra).  The exact reference.  Detaches:
+          no gradient flows back through it.
         * ``"torchaudio"``: ``torchaudio.functional.resample``.  A different
           filter: **not** Perch-equivalent, offered for speed/compatibility.
 
@@ -197,6 +199,8 @@ def resample(
     g = math.gcd(orig_sr, target_sr)
     up, down = target_sr // g, orig_sr // g
     lead, n = audio.shape[:-1], audio.shape[-1]
+    if n == 0:  # as scipy: empty in, empty out
+        return audio.new_zeros((*lead, 0))
     work = audio.reshape(-1, n).to(_compute_dtype(audio.device))
 
     if method == "polyphase":
@@ -209,7 +213,8 @@ def resample(
                 "resample(method='scipy') needs scipy: pip install 'open-perch[scipy]'"
             ) from e
         y = resample_poly(work.detach().cpu().double().numpy(), up, down, axis=-1)
-        out = torch.from_numpy(y).to(work.device)
+        # Cast before moving: MPS has no float64.
+        out = torch.from_numpy(y).to(device=work.device, dtype=work.dtype)
     else:
         import torchaudio.functional as TAF
 

@@ -323,3 +323,11 @@ def test_full_chain_matches_hoplite(
     )
     assert out.shape == ref.shape
     np.testing.assert_allclose(out.numpy(), ref, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("src", [16_000, 44_100, 96_000])
+def test_resample_empty_input(src: int) -> None:
+    """Empty input gives empty output, as scipy does (not a conv1d error)."""
+    out = resample(torch.zeros(3, 0, dtype=torch.float64), src, TARGET_SR)
+    assert out.shape == (3, 0)
+    assert scipy_resample(np.zeros((3, 0)), src, TARGET_SR).shape == (3, 0)

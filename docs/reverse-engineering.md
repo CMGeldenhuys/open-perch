@@ -370,8 +370,8 @@ centred sum `y[n] = Σᵢ x[i]·h[n·down − i·up + half_len]`.  Splitting
 `n = up·k + j` makes each output phase `j` a stride-`down` correlation with
 its own sub-filter, so the resampler is a few `conv1d` calls with one output
 channel per phase, interleaved, and never zero-stuffs the input (44.1 → 32 kHz
-has up = 320).  It matches scipy to ~1e-15 in float64
-(`tests/test_audio.py`).
+has up = 320).  It matches scipy to ~1e-15 in float64 (measured;
+`tests/test_audio.py` asserts ≤ 1e-10 in float64 and ≤ 1e-6 in float32).
 
 **End-to-end parity** (`scripts/compare_hoplite.py`): hoplite's
 `load_audio_window_soundfile` + `TaxonomyModelTF` (TF SavedModels, CPU) vs

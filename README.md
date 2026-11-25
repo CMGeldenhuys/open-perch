@@ -1,6 +1,6 @@
 # open-perch
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 
 A faithful PyTorch port of the **encoder** of Google's Perch v1 / v2 and
@@ -69,7 +69,7 @@ pip install "open-perch[conversion]"
 ## Quickstart
 
 A runnable, end-to-end walkthrough lives in
-[`docs/getting-started.ipynb`](docs/getting-started.ipynb). The essentials:
+[`docs/getting-started.ipynb`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/getting-started.ipynb). The essentials:
 
 **Embeddings of a recording** — Perch-equivalent, from any sample rate:
 
@@ -139,7 +139,8 @@ out = model(frames)
 ```
 
 `resample_method` selects the resampler: `"polyphase"` (default, a pure-torch
-port of `scipy.signal.resample_poly` that matches it to ~1e-15 and runs on the
+port of `scipy.signal.resample_poly` that matches it to float64 rounding
+(~1e-15 measured, ≤1e-10 asserted in the tests) and runs on the
 GPU), `"scipy"` (scipy itself; `[scipy]` extra) or `"torchaudio"` (a different
 filter; *not* Perch-equivalent: embedding cosine vs Perch as low as 0.96).
 `target_peak=None` disables normalisation.
@@ -241,7 +242,7 @@ frontend reaches mean cosine 0.99998 with a single trailing-frame outlier the
 embedding absorbs). The full parity tables, the weight-mapping details, the
 eleven bugs uncovered while matching the frontend and backbone, and the
 JAX/TensorFlow infrastructure quirks are documented in
-[`docs/reverse-engineering.md`](docs/reverse-engineering.md).
+[`docs/reverse-engineering.md`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/reverse-engineering.md).
 
 ## Project layout
 
@@ -275,7 +276,7 @@ tests/
 * The frontend implements **log-scaled mel** (v2) and **PCEN-scaled mel**
   (v1 / SurfPerch). Every v1 / SurfPerch PCEN / freq-range / power constant is
   taken straight from the SavedModel's `graph_def`, not from chirp's source —
-  see [`docs/reverse-engineering.md`](docs/reverse-engineering.md).
+  see [`docs/reverse-engineering.md`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/reverse-engineering.md).
 * TensorFlow is an **optional** dependency, used only by the scripts in
   `scripts/`. Training and inference at runtime need only `torch`,
   `torchaudio`, and `timm` (plus `soundfile` for `load_audio`).
@@ -285,4 +286,4 @@ tests/
 
 ## Licence
 
-Apache-2.0, matching upstream Perch. See [LICENSE](LICENSE).
+Apache-2.0, matching upstream Perch. See [LICENSE](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).

@@ -236,6 +236,9 @@ def compare(npz: Path, wav_dir: Path, pt_weights: dict[str, str], wave_tol: floa
             f"{wave_max:13.2e} {emb_max:12.2e} {one_minus_cos:12.2e}  {status}"
         )
     print("\n(windows: open-perch/hoplite; UNDEF: silent, hoplite output uninitialised)")
+    if not any(r[2] in ("polyphase", "scipy") and r[-1] != "UNDEF" for r in rows):
+        print("[compare] FAIL: nothing compared (no --pt-weights, or no matching keys in the npz)")
+        return 1
     print(
         f"\n[compare] {'PASS' if ok else 'FAIL'} for Perch-equivalent methods "
         f"(bar: wave max-abs < {wave_tol}, embedding cosine > {cos_tol})"
