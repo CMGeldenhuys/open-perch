@@ -9,10 +9,11 @@ export time:
      ``conv_general_dilated_patches(..., 'SAME')`` and v2's
      ``MelSpectrogram`` is traced to the same conv).
   2. Unfold into ``(B, T, kernel_size)`` frames at hop=stride.
-  3. Multiply by symmetric Hann (``torch.hann_window(N, periodic=False)``,
-     divisor N-1) and divide by ``window.sum()`` (chirp v1 normalises
-     the window explicitly; v2's ``jsp.signal.stft`` default
-     ``scaling='spectrum'`` does the same).
+  3. Multiply by a Hann window -- symmetric (divisor N-1) for v2 and
+     SurfPerch, periodic (divisor N) for v1, see
+     ``FrontendConfig.window_periodic`` -- and divide by ``window.sum()``
+     (chirp v1 normalises the window explicitly; v2's ``jsp.signal.stft``
+     default ``scaling='spectrum'`` does the same).
   4. Zero-pad each frame to ``n_fft`` on the right.
   5. ``rfft`` -> ``(B, T, n_fft//2 + 1)`` complex.
   6. ``magnitude = |stft| ** power`` (power=1.0 for both Perch versions).
@@ -25,8 +26,6 @@ then a NHWC->NCHW permutation.
 """
 
 from __future__ import annotations
-
-import math
 
 import torch
 from torch import Tensor, nn
@@ -168,14 +167,9 @@ class MelSpectrogramFrontend(nn.Module):
         super().__init__()
         self.cfg = cfg or FrontendConfig()
 
-        # v2 binary uses symmetric Hann (periodic=False, divisor N-1) and
-        # the v2 parity is 0.9999+ with this.  v1's binary stores the
-        # window as a 640-elem `Const_1` whose sum is exactly 320 (==
-        # N/2) -- that's the periodic=True convention.  Both versions
-        # work to ~1e-3 with periodic=False; the 0.5-element sum gap
-        # contributes <0.4% to the magnitude scale and is dominated by
-        # other residuals.  Keep periodic=False for consistency with v2.
-        window = torch.hann_window(self.cfg.kernel_size, periodic=False)
+        window = torch.hann_window(
+            self.cfg.kernel_size, periodic=self.cfg.window_periodic
+        )
         # scipy.signal.stft default scaling='spectrum' divides by sum(window).
         win_sum = window.sum().clamp_min(torch.finfo(window.dtype).eps)
         self.register_buffer("window", window, persistent=False)
@@ -254,17 +248,3 @@ class MelSpectrogramFrontend(nn.Module):
 
 __all__ = ["MelSpectrogramFrontend", "linear_to_mel_weight_matrix"]
 
-
-def _check_math() -> None:
-    """Sanity check the num_frames formula at import time only when run as main."""
-    cfg = FrontendConfig()
-    expected = cfg.num_samples // cfg.stride
-    if cfg.num_samples % cfg.stride != 0:
-        expected += 1
-    assert cfg.num_frames == expected, (cfg.num_frames, expected)
-    assert math.log2(cfg.n_fft).is_integer()
-
-
-if __name__ == "__main__":
-    _check_math()
-    print("FrontendConfig OK")

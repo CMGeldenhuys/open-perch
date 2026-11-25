@@ -1,10 +1,13 @@
 """EfficientNet backbone wrapper.
 
-Uses timm's ``tf_efficientnet_b{1,3}`` variants, which already match the
+Uses timm's ``tf_efficientnet_b{1,3}`` variants, which match the
 TensorFlow EfficientNet numerics that Perch was trained with:
-  * ``bn_eps=1e-3`` (TF default, vs PyTorch's 1e-5).
-  * ``pad_type='same'`` -> Conv2dSame, emulating TF's asymmetric SAME padding.
-  * SiLU/Swish activation, drop_path stochastic depth.
+  * ``pad_type='same'`` -> Conv2dSame, emulating TF's asymmetric SAME padding
+    (except the stem, which Perch runs with VALID padding; patched below).
+  * SiLU/Swish activation in stem, MBConv blocks and head, plus drop_path
+    stochastic depth.
+  * ``bn_eps=1e-5``: Flax's ``nn.BatchNorm`` default, overriding timm's
+    tf_efficientnet default of 1e-3 (the TF Keras value).
 
 We instantiate with ``in_chans=1`` and ``num_classes=0`` so the model takes a
 single-channel (mel-spec) input and outputs the bare backbone -- no Perch
@@ -62,25 +65,6 @@ def _patch_stem_to_valid_padding(encoder: nn.Module) -> None:
     encoder.conv_stem = new
 
 
-def _patch_block_activations_to_relu(encoder: nn.Module) -> None:
-    """Replace SiLU activations inside ``encoder.blocks`` with ReLU.
-
-    Perch v2's MBConv ops use ``nn.relu`` (per ``chirp/models/efficientnet.py``
-    OpSet.activation), while timm's tf_efficientnet defaults to SiLU.  We
-    leave stem (``encoder.bn1.act``) and head (``encoder.bn2.act``) as SiLU
-    because Perch's stem/head_activation is ``nn.swish``.
-    """
-    for stage in encoder.blocks:
-        for block in stage:
-            for child_name, child in list(block.named_modules()):
-                if isinstance(child, nn.SiLU):
-                    # `child` is itself a module reference; reach its parent
-                    # in `block` to reassign.
-                    parent_path, _, leaf = child_name.rpartition(".")
-                    parent = block.get_submodule(parent_path) if parent_path else block
-                    setattr(parent, leaf, nn.ReLU(inplace=True))
-
-
 class EfficientNetBackbone(nn.Module):
     """timm tf_efficientnet wrapped to expose pooled + spatial + per-stage."""
 
@@ -112,12 +96,10 @@ class EfficientNetBackbone(nn.Module):
             bn_eps=1e-5,
         )
 
-        # NOTE: chirp/models/efficientnet.py OpSet.activation defaults to
-        # nn.relu in the open-source code, but empirical comparison against
-        # the released v2 checkpoint shows the production network uses
-        # SiLU/Swish in MBConv blocks (matching standard EfficientNet).  We
-        # therefore leave timm's default SiLU in place and do *not* call
-        # _patch_block_activations_to_relu below.
+        # chirp/models/efficientnet.py's OpSet.activation defaults to nn.relu
+        # in the open-source code, but the released checkpoints use SiLU in
+        # the MBConv blocks (verified by SavedModel parity), so timm's
+        # default activation is kept as-is.
 
         # Perch's stem uses padding='VALID' (no padding) -- see
         # chirp/models/efficientnet.py::Stem line ~176.  timm's tf_efficientnet

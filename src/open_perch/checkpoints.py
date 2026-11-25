@@ -26,7 +26,7 @@ def load_perch(
     """Build a ``PerchModel`` and optionally load converted weights.
 
     Args:
-      version: "v1" / "v2" or an explicit ``PerchConfig``.
+      version: "v1" / "v2" / "surfperch" or an explicit ``PerchConfig``.
       weights_path: Path to a ``.pt`` file written by
         ``scripts/convert_checkpoint.py``.  If ``None``, the model is left
         with random initialisation (useful for testing the architecture).
@@ -41,12 +41,13 @@ def load_perch(
         if not path.exists():
             raise FileNotFoundError(path)
         payload: Any = torch.load(path, map_location=map_location, weights_only=True)
-        state_dict = payload["state_dict"] if isinstance(payload, dict) and "state_dict" in payload else payload
-        missing, unexpected = model.load_state_dict(state_dict, strict=strict)
-        if (missing or unexpected) and strict:
-            raise RuntimeError(
-                f"state_dict mismatch: missing={missing}, unexpected={unexpected}"
-            )
+        state_dict = (
+            payload["state_dict"]
+            if isinstance(payload, dict) and "state_dict" in payload
+            else payload
+        )
+        # strict=True already raises on missing / unexpected keys.
+        model.load_state_dict(state_dict, strict=strict)
 
     return model
 
