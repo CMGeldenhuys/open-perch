@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call: # reused by release.yml so nothing ships untested
+
+jobs:
+  test:
+    name: pytest (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install (CPU torch)
+        # uv.lock pins CUDA torch wheels; CI installs the CPU builds instead
+        # (torchvision too: timm needs it, and a PyPI build mismatches CPU torch).
+        run: |
+          uv venv
+          uv pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+          uv pip install -e ".[test]"
+
+      - name: Lint
+        run: uvx ruff check .
+
+      - name: Test
+        run: uv run --no-sync pytest -q
