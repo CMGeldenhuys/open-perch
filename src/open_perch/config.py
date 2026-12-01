@@ -144,7 +144,7 @@ PERCH_V1_CONFIG = PerchConfig(
         # chirp's ``SimpleMelspec`` frames with ``conv_general_dilated_patches('SAME')``,
         # which on (audio=160000, K=640, S=320) yields 501 windowed frames with
         # ``pad_total=640`` (320 each side); a ``StridedSlice`` then drops the
-        # last frame.  Equivalent to left-only pad of K-S=320 — see Bugs §11.
+        # last frame.  Equivalent to left-only pad of K-S=320 — see Bugs §10.
         pad_mode="left",
         # `Const_1` (the Hann window) sums to exactly 320 = N/2: periodic.
         window_periodic=True,
