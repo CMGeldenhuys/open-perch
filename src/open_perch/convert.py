@@ -69,6 +69,22 @@ _EXTRA_HINT = "pip install 'open-perch[conversion]'"
 
 
 def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path:
+    """Locate (downloading if needed) the SavedModel directory for ``version``.
+
+    Args:
+      source: ``"kaggle"``, ``"hf"`` or ``"local"`` (see :func:`convert_checkpoint`).
+      path: SavedModel directory for ``"local"``; for ``"kaggle"`` / ``"hf"``,
+        an optional override of the default model slug / repo id.
+      version: ``"v1"``, ``"v2"`` or ``"surfperch"``.
+
+    Returns:
+      Path of the unpacked SavedModel directory.
+
+    Raises:
+      ImportError: kagglehub / huggingface_hub is not installed.
+      ValueError: unknown ``source``, ``"local"`` without ``path``, or v1
+        requested from ``"hf"`` without ``path``.
+    """
     if source == "local":
         if path is None:
             raise ValueError("source='local' requires path=<SavedModel dir>")
@@ -121,6 +137,18 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
 
 @dataclasses.dataclass(frozen=True)
 class ParsedVar:
+    """One backbone variable read from a Perch SavedModel.
+
+    Attributes:
+      collection: Flax collection, ``"params"`` or ``"batch_stats"``.
+      module: Flax module path, e.g. ``"Stem_0.Conv_0"`` or
+        ``"MBConv_3.DepthwiseConv"``.
+      leaf: variable name within the module (``"kernel"``, ``"scale"``,
+        ``"bias"``, ``"mean"`` or ``"var"``).
+      shape: shape of ``value``.
+      value: the variable as a ``numpy.ndarray`` in TF/Flax layout.
+    """
+
     collection: str          # "params" | "batch_stats"
     module: str              # e.g. "Stem_0.Conv_0" | "MBConv_3.DepthwiseConv" | "Head_0.BatchNorm_0"
     leaf: str                # "kernel" | "scale" | "bias" | "mean" | "var"
@@ -404,11 +432,20 @@ def build_mbconv_index(version: PerchVersion) -> list[tuple[int, int]]:
 
 @dataclasses.dataclass
 class Mapping:
+    """Where one Perch variable goes in the ``PerchModel`` state_dict.
+
+    Attributes:
+      pt_key: target ``state_dict`` key.
+      layout: tensor layout conversion for :func:`apply_layout`:
+        ``"conv"``, ``"depthwise"``, ``"se_dense"`` or ``"identity"``.
+    """
+
     pt_key: str
     layout: str   # "conv" | "depthwise" | "se_dense" | "identity"
 
 
 def stem_mappings() -> dict[tuple[str, str], Mapping]:
+    """Mappings for the stem conv and BatchNorm, keyed by ``(module, leaf)``."""
     return {
         ("Stem_0.Conv_0",         "kernel"): Mapping("backbone.encoder.conv_stem.weight",            "conv"),
         ("Stem_0.BatchNorm_0",    "scale"):  Mapping("backbone.encoder.bn1.weight",                  "identity"),
@@ -419,6 +456,7 @@ def stem_mappings() -> dict[tuple[str, str], Mapping]:
 
 
 def head_mappings() -> dict[tuple[str, str], Mapping]:
+    """Mappings for the head conv and BatchNorm, keyed by ``(module, leaf)``."""
     return {
         ("Head_0.Conv_0",         "kernel"): Mapping("backbone.encoder.conv_head.weight",            "conv"),
         ("Head_0.BatchNorm_0",    "scale"):  Mapping("backbone.encoder.bn2.weight",                  "identity"),
@@ -482,6 +520,12 @@ def mbconv_mappings_inverted_residual(
 
 
 def build_all_mappings(version: PerchVersion) -> dict[tuple[str, str], Mapping]:
+    """All backbone mappings (stem, every MBConv block, head) for ``version``.
+
+    Returns:
+      ``{(perch_module, leaf): Mapping}`` covering every learned backbone
+      tensor of ``PerchModel(version)``.
+    """
     out: dict[tuple[str, str], Mapping] = {}
     out.update(stem_mappings())
     out.update(head_mappings())
@@ -499,6 +543,19 @@ def build_all_mappings(version: PerchVersion) -> dict[tuple[str, str], Mapping]:
 
 
 def apply_layout(layout: str, value: Any) -> torch.Tensor:
+    """Convert one TF/Flax array to the PyTorch tensor layout.
+
+    Args:
+      layout: ``"conv"``, ``"depthwise"``, ``"se_dense"`` or ``"identity"``
+        (see the module docstring for the permutations).
+      value: the ``numpy.ndarray`` read from the SavedModel.
+
+    Returns:
+      A contiguous tensor that owns its memory.
+
+    Raises:
+      RuntimeError: unknown ``layout`` or an array of unexpected rank/shape.
+    """
     t = torch.from_numpy(value).contiguous().clone()
     if layout == "conv":
         # TF (H,W,Cin,Cout) -> PT (Cout,Cin,H,W)
@@ -532,6 +589,22 @@ def apply_layout(layout: str, value: Any) -> torch.Tensor:
 def convert_state_dict(
     cfg: PerchConfig, tf_vars: list[ParsedVar]
 ) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+    """Map parsed SavedModel variables onto a ``PerchModel`` state_dict.
+
+    Every mapped tensor is shape-checked against ``PerchModel(cfg)``; every
+    learned backbone tensor must be covered exactly once.
+
+    Args:
+      cfg: configuration of the model the weights belong to.
+      tf_vars: backbone variables from :func:`load_tf_variables`.
+
+    Returns:
+      ``(state_dict, meta)`` as described in :func:`convert_checkpoint`.
+
+    Raises:
+      RuntimeError: a shape mismatch, a duplicate or missing mapping, or a
+        model parameter left without a source variable.
+    """
     mapping = build_all_mappings(cfg.version)
 
     # Build a quick lookup of expected PT shapes for sanity-checking.
