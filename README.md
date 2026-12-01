@@ -330,6 +330,16 @@ licence.
 * Inference tooling: <https://github.com/google-research/perch-hoplite>.
 * HF mirror used by the converter: <https://huggingface.co/cgeorgiaw/Perch>.
 
+The converted weights (`weights="DEFAULT"`, release `weights-v1`) are derived
+from Google's Apache-2.0 SavedModels on Kaggle: Perch v1
+(`google/bird-vocalization-classifier`, variation
+`bird-vocalization-classifier`, version 8; Copyright 2023, 2025 Google, LLC),
+Perch v2 (same model, variation `perch_v2`, version 2; Copyright 2025
+Google, LLC) and SurfPerch (`google/surfperch`, variation `1`, version 1;
+Copyright 2024 Google, LLC). The only change is the conversion to PyTorch
+state_dicts (tensors renamed and their axes permuted; values unchanged). See
+[NOTICE](https://github.com/CMGeldenhuys/open-perch/blob/master/NOTICE).
+
 ## Licence
 
 Apache-2.0, matching upstream Perch. See [LICENSE](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).

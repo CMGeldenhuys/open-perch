@@ -4,7 +4,7 @@
 Converts v1, v2 and SurfPerch from Kaggle (needs the ``[conversion]`` extra),
 names each file ``<name>-<sha256[:8]>.pt`` (the hash-prefix convention
 ``torch.hub.load_state_dict_from_url(check_hash=True)`` verifies), writes
-``SHA256SUMS`` and prints the ``PerchWeights`` registry lines and the ``gh``
+``SHA256SUMS``, copies ``LICENSE`` and ``NOTICE`` (Apache-2.0 §4) and prints the ``PerchWeights`` registry lines and the ``gh``
 command that uploads the release.
 
 Usage::
@@ -19,11 +19,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import shutil
 from pathlib import Path
 
 from open_perch.convert import convert_checkpoint, save_checkpoint
 
 REPO = "CMGeldenhuys/open-perch"
+REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS = {"v1": "perch_v1", "v2": "perch_v2", "surfperch": "surfperch"}
 
 
@@ -51,13 +53,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     (args.out_dir / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    # Apache-2.0 section 4: ship the licence and the notices with the weights.
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(REPO_ROOT / name, args.out_dir / name)
     print("\n".join(sums))
     print("\nPerchWeights registry:\n  " + "\n  ".join(registry))
     files = " ".join(str(args.out_dir / s.split()[-1]) for s in sums)
     print(
         f"\nUpload:\n  gh release create {args.tag} --repo {REPO} "
         f"--title 'Converted weights ({args.tag})' --notes-file <notes.md> "
-        f"{files} {args.out_dir / 'SHA256SUMS'}"
+        f"{files} " + " ".join(str(args.out_dir / n) for n in ("SHA256SUMS", "LICENSE", "NOTICE"))
     )
     return 0
 
