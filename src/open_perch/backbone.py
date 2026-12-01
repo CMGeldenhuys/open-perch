@@ -32,7 +32,14 @@ from open_perch.config import PerchConfig
 
 @dataclass
 class BackboneOutputs:
-    """Bundle of outputs from a single forward pass."""
+    """Outputs of one :meth:`EfficientNetBackbone.forward` pass.
+
+    Attributes:
+      embedding: ``(B, D)`` global-average-pooled feature map.
+      spatial: ``(B, D, H, W)`` final feature map (after ``conv_head``).
+      stages: per-stage ``(B, C_i, H_i, W_i)`` maps (before ``conv_head``);
+        empty unless ``want_stages=True``.
+    """
 
     embedding: Tensor              # (B, D) global-avg-pooled
     spatial: Tensor                # (B, D, H, W) final feature map (post-conv_head)
@@ -66,7 +73,16 @@ def _patch_stem_to_valid_padding(encoder: nn.Module) -> None:
 
 
 class EfficientNetBackbone(nn.Module):
-    """timm tf_efficientnet wrapped to expose pooled + spatial + per-stage."""
+    """timm ``tf_efficientnet_b{1,3}`` exposing pooled, spatial and per-stage outputs.
+
+    Takes the frontend's ``(B, 1, T, F)`` spectrogram.  Usually built for you
+    by :class:`~open_perch.PerchModel`.
+
+    Args:
+      cfg: model configuration (selects B1 or B3 via ``cfg.timm_model``).
+      in_chans: input channels (1 for a mel spectrogram).
+      drop_path_rate: stochastic-depth rate; defaults to ``cfg.drop_path_rate``.
+    """
 
     def __init__(
         self,
@@ -127,6 +143,7 @@ class EfficientNetBackbone(nn.Module):
 
     @property
     def embedding_dim(self) -> int:
+        """Size D of the pooled embedding."""
         return int(self.encoder.num_features)
 
     def _enable_stage_hooks(self) -> None:
@@ -141,6 +158,7 @@ class EfficientNetBackbone(nn.Module):
         self._stage_cache.append(output)
 
     def remove_stage_hooks(self) -> None:
+        """Detach the per-stage forward hooks installed by ``want_stages=True``."""
         for h in self._stage_hooks:
             h.remove()
         self._stage_hooks.clear()
@@ -151,9 +169,16 @@ class EfficientNetBackbone(nn.Module):
         return self.encoder.forward_features(x)
 
     def forward_pooled(self, spatial: Tensor) -> Tensor:
+        """Global average pool: ``(B, D, H, W)`` -> ``(B, D)``."""
         return spatial.mean(dim=(-2, -1))
 
     def forward(self, x: Tensor, *, want_stages: bool = False) -> BackboneOutputs:
+        """Encode a ``(B, 1, T, F)`` spectrogram.
+
+        Args:
+          x: frontend output.
+          want_stages: also capture each EfficientNet stage's output.
+        """
         stages: list[Tensor]
         if want_stages:
             self._enable_stage_hooks()

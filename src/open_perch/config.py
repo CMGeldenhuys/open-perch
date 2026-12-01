@@ -1,10 +1,15 @@
-"""Configuration dataclasses for Perch v1 and v2.
+"""Configuration dataclasses for Perch v1, v2 and SurfPerch.
+
+Use :func:`perch_config` (or the ``PERCH_*_CONFIG`` constants) to get the
+configuration of a released model; build a custom :class:`PerchConfig` only
+to experiment with the architecture.
 
 Frontend parameters come from ``chirp/configs/baseline.py`` (v1, B1) and
 ``chirp/configs/perch_2.py`` (v2, B3), both via
-``chirp/models/frontend.py``.  v1 and v2 share most STFT/mel parameters
-but differ in number of mel bins, low-frequency cutoff, and -- most
-significantly -- magnitude scaling (PCEN for v1; log for v2).
+``chirp/models/frontend.py``, and were then checked against the released
+SavedModels (which win where they disagree).  The versions share the STFT
+parameters but differ in mel bins, frequency range and -- most
+significantly -- magnitude scaling (PCEN for v1 and SurfPerch; log for v2).
 """
 
 from __future__ import annotations
@@ -55,6 +60,25 @@ FramePadMode = Literal["centered", "left"]
 
 @dataclass(frozen=True)
 class FrontendConfig:
+    """Mel-spectrogram frontend parameters (see :class:`~open_perch.MelSpectrogramFrontend`).
+
+    Attributes:
+      sample_rate: input sample rate in Hz (32 kHz for every released model).
+      duration_seconds: window length the model takes, in seconds.
+      kernel_size: STFT window length in samples.
+      stride: STFT hop length in samples.
+      n_fft: FFT size (the window is zero-padded up to it).
+      n_mels: number of mel bins.
+      freq_min: lower edge of the mel filterbank in Hz.
+      freq_max: upper edge of the mel filterbank in Hz.
+      power: exponent applied to the STFT magnitude (1: magnitude, 2: power).
+      scaling: magnitude scaling, :class:`LogScalingConfig` or
+        :class:`PCENScalingConfig`.
+      pad_mode: STFT framing; ``"centered"`` or ``"left"`` (see the comment
+        on the field).
+      window_periodic: periodic (``True``) or symmetric Hann window.
+    """
+
     sample_rate: int = 32_000
     duration_seconds: float = 5.0
     kernel_size: int = 640        # window length in samples
@@ -81,22 +105,26 @@ class FrontendConfig:
 
     @property
     def num_samples(self) -> int:
+        """Samples per model window (160 000 for 5 s at 32 kHz)."""
         return int(round(self.sample_rate * self.duration_seconds))
 
     @property
     def pad_left(self) -> int:
+        """Zeros padded before the first STFT frame."""
         if self.pad_mode == "left":
             return self.kernel_size - self.stride
         return (self.kernel_size - self.stride) // 2
 
     @property
     def pad_right(self) -> int:
+        """Zeros padded after the last STFT frame."""
         if self.pad_mode == "left":
             return 0
         return (self.kernel_size - self.stride) // 2
 
     @property
     def num_frames(self) -> int:
+        """Spectrogram frames per window (500 for every released model)."""
         return (
             (self.num_samples + self.pad_left + self.pad_right - self.kernel_size)
             // self.stride
@@ -106,6 +134,17 @@ class FrontendConfig:
 
 @dataclass(frozen=True)
 class PerchConfig:
+    """Full model configuration: which backbone, embedding size and frontend.
+
+    Attributes:
+      version: ``"v1"``, ``"v2"`` or ``"surfperch"``; selects the weights
+        layout and the published weights.
+      timm_model: timm architecture name, e.g. ``"tf_efficientnet_b3"``.
+      embedding_dim: size of the pooled embedding (1280 for B1, 1536 for B3).
+      drop_path_rate: stochastic-depth rate used when training.
+      frontend: the mel-spectrogram frontend parameters.
+    """
+
     version: PerchVersion
     timm_model: str               # e.g. "tf_efficientnet_b3"
     embedding_dim: int            # 1280 (v1), 1536 (v2)
@@ -205,6 +244,14 @@ PERCH_SURFPERCH_CONFIG = PerchConfig(
 
 
 def perch_config(version: PerchVersion) -> PerchConfig:
+    """The configuration of a released model.
+
+    Args:
+      version: ``"v1"``, ``"v2"`` or ``"surfperch"``.
+
+    Raises:
+      ValueError: unknown version.
+    """
     if version == "v1":
         return PERCH_V1_CONFIG
     if version == "v2":
