@@ -75,6 +75,12 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 source = "vcs"
 
+# Only v* tags are package versions: setuptools-scm's default tag regex would
+# read a weights release tag such as weights-v1 as version 1.  (Kept as the flat
+# git_describe_command: the newer scm.git.describe_command breaks setuptools-scm 8.)
+[tool.hatch.version.raw-options]
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/open_perch"]
 
