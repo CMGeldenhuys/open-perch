@@ -253,6 +253,7 @@ class MelSpectrogramFrontend(nn.Module):
         return mel.reshape(*lead_shape, *mel.shape[-3:])
 
     def extra_repr(self) -> str:
+        """Summarise the frontend parameters for ``repr(module)``."""
         c = self.cfg
         return (
             f"sr={c.sample_rate}, win={c.kernel_size}, hop={c.stride}, "
