@@ -59,7 +59,6 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from open_perch.config import PerchConfig, PerchVersion, perch_config  # noqa: E402
 from open_perch.model import PerchModel  # noqa: E402
 
-
 # ---------------------------------------------------------------------------
 # Source resolution
 # ---------------------------------------------------------------------------
@@ -584,7 +583,7 @@ def convert_state_dict(
     if missing_tf_pairs:
         raise RuntimeError(
             "Mappings have no source TF variable:\n  - "
-            + "\n  - ".join(f"{m}.{l}" for m, l in sorted(missing_tf_pairs))
+            + "\n  - ".join(f"{mod}.{leaf}" for mod, leaf in sorted(missing_tf_pairs))
         )
 
     # Sanity: PT params/buffers that don't appear in our mapping are either

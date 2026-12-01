@@ -50,8 +50,17 @@ conversion = [
     "huggingface-hub>=0.24",
     "kagglehub>=0.3",
 ]
+# Exact reference resampler (``resample(..., method="scipy")``).
+scipy = ["scipy>=1.10"]
+# File loading (``open_perch.load_audio``).
+audio = ["soundfile>=0.12"]
 test = [
     "pytest>=8.0",
+    "scipy>=1.10",
+    "soundfile>=0.12",
+    # Test-only: the tests reproduce perch-hoplite's librosa calls verbatim as
+    # the reference.  ``open_perch`` itself must never import librosa.
+    "librosa>=0.10",
 ]
 
 [build-system]
@@ -65,6 +74,17 @@ source = "vcs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/open_perch"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",  # long lines: no mass reformat; comments carry SavedModel op names
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

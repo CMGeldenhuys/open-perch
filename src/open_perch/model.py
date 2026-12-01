@@ -7,6 +7,13 @@ from typing import TypedDict
 import torch
 from torch import Tensor, nn
 
+from open_perch.audio import (
+    PERCH_TARGET_PEAK,
+    ResampleMethod,
+    frame_audio,
+    normalize_audio,
+    resample,
+)
 from open_perch.backbone import BackboneOutputs, EfficientNetBackbone
 from open_perch.config import (
     PERCH_V1_CONFIG,
@@ -29,11 +36,16 @@ class PerchOutputsFull(PerchOutputs, total=False):
 
 
 class PerchModel(nn.Module):
-    """Perch v1 / v2 encoder.
+    """Perch v1 / v2 / SurfPerch encoder.
 
-    Forward takes raw audio ``(B, num_samples)`` at 32 kHz and returns the
-    backbone outputs.  No classification head -- this module is intended for
-    fine-tuning the encoder inside an external training pipeline.
+    ``forward`` takes raw audio ``(B, num_samples)`` at 32 kHz (5 s windows)
+    and returns the backbone outputs, exactly like the SavedModel.  It does
+    *not* do what Perch's Python wrapper does to audio first (resampling,
+    framing, per-window peak normalisation); use :meth:`preprocess` or
+    :meth:`embed_audio` for Perch-equivalent embeddings of real recordings.
+
+    No classification head -- this module is intended for fine-tuning the
+    encoder inside an external training pipeline.
     """
 
     def __init__(
@@ -62,6 +74,13 @@ class PerchModel(nn.Module):
         want_stages: bool = False,
         want_spectrogram: bool = False,
     ) -> PerchOutputsFull:
+        """Run the frontend + encoder on raw 32 kHz windows.
+
+        ``audio`` is ``(B, num_samples)`` and is used as-is (no
+        normalisation), matching the SavedModel's ``serving_default``.  For
+        Perch-equivalent inputs from arbitrary audio see :meth:`preprocess`
+        and :meth:`embed_audio`.
+        """
         spectrogram = self.frontend(audio)        # (B, 1, T, F)
         out: BackboneOutputs = self.backbone(spectrogram, want_stages=want_stages)
         result: PerchOutputsFull = {
@@ -84,5 +103,87 @@ class PerchModel(nn.Module):
         finally:
             self.train(was_training)
 
+    def preprocess(
+        self,
+        audio: Tensor,
+        sample_rate: int,
+        *,
+        resample_method: ResampleMethod = "polyphase",
+        hop_seconds: float | None = None,
+        target_peak: float | None = PERCH_TARGET_PEAK,
+    ) -> Tensor:
+        """Turn mono audio into model-ready windows, as Perch's wrapper does.
 
-__all__ = ["PerchModel", "PerchOutputs", "PERCH_V1_CONFIG", "PERCH_V2_CONFIG"]
+        Reproduces perch-hoplite's ``TaxonomyModelTF.batch_embed`` input
+        pipeline: resample to 32 kHz (``scipy.signal.resample_poly``
+        equivalent by default), frame into ``num_samples`` windows
+        (centre-padding clips shorter than one window, dropping a trailing
+        partial window), then per-window mean removal and peak normalisation
+        to ``target_peak``.
+
+        Args:
+          audio: ``(samples,)`` or ``(B, samples)`` mono audio.
+          sample_rate: sample rate of ``audio`` in Hz.
+          resample_method: see :func:`open_perch.audio.resample`.
+          hop_seconds: hop between windows; defaults to the window length
+            (5 s), the hoplite preset.
+          target_peak: peak normalisation target; ``None`` disables it.
+
+        Returns:
+          ``(..., n_windows, num_samples)`` on ``audio``'s device.
+        """
+        if audio.ndim not in (1, 2):
+            raise ValueError(
+                f"audio must be (samples,) or (B, samples) mono audio, got shape "
+                f"{tuple(audio.shape)}"
+            )
+        fe = self.cfg.frontend
+        window = fe.num_samples
+        # hoplite: hop_length = int(hop_size_s * sample_rate) (truncates).
+        hop = window if hop_seconds is None else int(hop_seconds * fe.sample_rate)
+        audio = resample(audio, sample_rate, fe.sample_rate, method=resample_method)
+        return normalize_audio(frame_audio(audio, window, hop), target_peak)
+
+    @torch.no_grad()
+    def embed_audio(
+        self,
+        audio: Tensor,
+        sample_rate: int,
+        *,
+        batch_size: int | None = 64,
+        **preprocess_kwargs,
+    ) -> Tensor:
+        """Perch-equivalent embeddings of arbitrary mono audio.
+
+        :meth:`preprocess` followed by :meth:`embed`, in eval mode and without
+        gradients.  ``audio`` is moved to the model's device first.  Windows go
+        through the encoder ``batch_size`` at a time (``None``: all at once).
+
+        Returns ``(..., n_windows, D)``.
+        """
+        device = self.frontend.window.device
+        frames = self.preprocess(audio.to(device), sample_rate, **preprocess_kwargs)
+        lead = frames.shape[:-1]
+        flat = frames.reshape(-1, frames.shape[-1])
+        step = flat.shape[0] if batch_size is None else batch_size
+        if step <= 0:
+            raise ValueError(f"batch_size must be positive or None, got {batch_size}")
+        was_training = self.training
+        self.eval()
+        try:
+            embs = [
+                self.forward(flat[i : i + step])["embedding"]
+                for i in range(0, flat.shape[0], step)
+            ]
+        finally:
+            self.train(was_training)
+        return torch.cat(embs).reshape(*lead, -1)
+
+
+__all__ = [
+    "PerchModel",
+    "PerchOutputs",
+    "PerchOutputsFull",
+    "PERCH_V1_CONFIG",
+    "PERCH_V2_CONFIG",
+]

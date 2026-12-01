@@ -1,6 +1,6 @@
 # open-perch
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 
 A faithful PyTorch port of the **encoder** of Google's Perch v1 / v2 and
@@ -47,13 +47,20 @@ pip install open-perch
 # Editable install for development.
 pip install -e .
 
+# Loading audio files with `open_perch.load_audio` (adds soundfile).
+pip install "open-perch[audio]"
+
+# scipy's resample_poly as an exact reference resampler (optional; the default
+# resampler is a pure-torch port of it).
+pip install "open-perch[scipy]"
+
 # Add the test suite.
 pip install -e ".[test]"
 
 # Add the optional conversion + comparison stack (needed once, to convert the
-# official TF checkpoints into PyTorch weights).  Picks `tensorflow` (with CUDA)
-# on Linux because the SavedModel is JAX-exported with `platforms=["cuda"]`
-# baked in -- `tensorflow-cpu` cannot run it.
+# official TF checkpoints into PyTorch weights).  Running the v2 SavedModel
+# (scripts/compare_outputs.py) on CPU needs Kaggle's `perch_v2_cpu` export: the
+# HF mirror and Kaggle `perch_v2` are JAX-exported with `platforms=["cuda"]`.
 pip install "open-perch[conversion]"
 ```
 
@@ -62,11 +69,24 @@ pip install "open-perch[conversion]"
 ## Quickstart
 
 A runnable, end-to-end walkthrough lives in
-[`docs/getting-started.ipynb`](docs/getting-started.ipynb). The essentials:
+[`docs/getting-started.ipynb`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/getting-started.ipynb). The essentials:
 
-**Embeddings.** Audio is mono `float32` at 32 kHz, shaped `(B, 160_000)`
-(5-second windows). Longer clips are fed as consecutive non-overlapping 5 s
-chunks.
+**Embeddings of a recording** — Perch-equivalent, from any sample rate:
+
+```python
+from open_perch import load_audio, load_perch
+
+model = load_perch("v2", weights_path="perch_v2.pt").eval()
+audio = load_audio("recording.wav")        # (samples,) float32 @ 32 kHz, first channel
+emb = model.embed_audio(audio, 32_000)     # (n_windows, 1536), one per 5 s window
+```
+
+See [Preprocessing real audio](#preprocessing-real-audio) for what this does
+and why it matters.
+
+**Raw model input.** `model(audio)` itself takes mono `float32` at 32 kHz,
+shaped `(B, 160_000)` (5-second windows), exactly like the SavedModel, and
+applies no normalisation.
 
 ```python
 import torch
@@ -83,13 +103,56 @@ out["spatial"].shape     # (4, 1536, 16, 4) — pre-pool spatial features
 emb = model.embed(audio)             # (4, 1536)
 ```
 
+### Preprocessing real audio
+
+`forward()` is the SavedModel: it embeds whatever 5 s, 32 kHz windows you give
+it. Perch's own Python wrapper (perch-hoplite's `TaxonomyModelTF`, used for v1,
+v2 and SurfPerch alike) does more to a recording first, and the published
+models were evaluated through it:
+
+1. **Load**: soundfile, keep the **first channel** (not the channel mean),
+   resample to 32 kHz with `librosa.resample(res_type="polyphase")`, which is
+   `scipy.signal.resample_poly`.
+2. **Frame** into 5 s windows with a 5 s hop. A clip shorter than one window is
+   **centre-padded**; a trailing partial window is **dropped**.
+3. **Normalise** each window: subtract its mean, divide by its absolute peak,
+   multiply by **0.25**.
+
+`model.preprocess` (steps 2–3, plus resampling) and `open_perch.load_audio`
+(step 1) reproduce this. Against perch-hoplite's TF pipeline the windows agree to
+<1e-9 and the embeddings to cosine > 0.9999998 for all three models
+(`scripts/compare_hoplite.py`). Skipping these steps (channel mean, a different
+resampler, right-padding, no normalisation) costs real accuracy: one downstream
+few-shot benchmark lost 0.037 mAP.
+
+```python
+audio = load_audio("recording.wav")                    # (samples,) @ 32 kHz
+frames = model.preprocess(audio, 32_000)               # (n_windows, 160_000), normalised
+frames = model.preprocess(audio, 32_000, hop_seconds=1.0)   # overlapping windows
+
+# Already-loaded audio at any rate, batched (B, samples):
+emb = model.embed_audio(batch_16k, 16_000)             # (B, n_windows, D)
+
+# Training on Perch-equivalent inputs: preprocess in the data pipeline, then
+# call the model on the (N, 160_000) windows.
+out = model(frames)
+```
+
+`resample_method` selects the resampler: `"polyphase"` (default, a pure-torch
+port of `scipy.signal.resample_poly` that matches it to float64 rounding
+(~1e-15 measured, ≤1e-10 asserted in the tests) and runs on the
+GPU), `"scipy"` (scipy itself; `[scipy]` extra) or `"torchaudio"` (a different
+filter; *not* Perch-equivalent: embedding cosine vs Perch as low as 0.96).
+`target_peak=None` disables normalisation.
+
 **Fine-tuning** the encoder inside your own loop:
 
 ```python
 model = load_perch("v2", weights_path="perch_v2.pt").train()
 optim = torch.optim.AdamW(model.parameters(), lr=1e-4)
 
-for audio, target in dataloader:        # audio: (B, 160_000) float32, 32 kHz
+for audio, target in dataloader:        # audio: (B, 160_000) float32, 32 kHz,
+                                        # e.g. windows from model.preprocess
     out = model(audio)
     loss = my_loss(out["embedding"], target)
     optim.zero_grad(); loss.backward(); optim.step()
@@ -179,7 +242,7 @@ frontend reaches mean cosine 0.99998 with a single trailing-frame outlier the
 embedding absorbs). The full parity tables, the weight-mapping details, the
 eleven bugs uncovered while matching the frontend and backbone, and the
 JAX/TensorFlow infrastructure quirks are documented in
-[`docs/reverse-engineering.md`](docs/reverse-engineering.md).
+[`docs/reverse-engineering.md`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/reverse-engineering.md).
 
 ## Project layout
 
@@ -188,18 +251,21 @@ src/open_perch/
   config.py        # PerchConfig, FrontendConfig
   frontend.py      # MelSpectrogramFrontend (port of chirp MelSpectrogram)
   backbone.py      # EfficientNetBackbone (timm tf_efficientnet_b{1,3})
-  model.py         # PerchModel = frontend + backbone
+  model.py         # PerchModel = frontend + backbone (+ preprocess / embed_audio)
+  audio.py         # Perch-faithful load / resample / frame / normalise
   checkpoints.py   # load_perch(...)
 scripts/
   convert_checkpoint.py   # TF SavedModel -> PyTorch state_dict
-  compare_outputs.py      # TF vs PT numerical similarity test
+  compare_outputs.py      # TF vs PT numerical similarity test (same input windows)
+  compare_hoplite.py      # perch-hoplite vs open-perch end to end, from wav files
 docs/
   getting-started.ipynb   # runnable usage walkthrough
   reverse-engineering.md  # parity results + porting log
 tests/
   test_frontend.py        # mel-spec shape, silence floor, mel-bin parity
   test_backbone_shapes.py # B1 / B3 forward + backward, intermediate stages
-  test_model_smoke.py     # end-to-end forward + train_step
+  test_model_smoke.py     # end-to-end forward + train_step, preprocess / embed_audio
+  test_audio.py           # preprocessing vs scipy, librosa and hoplite's code
 ```
 
 ## Status / known limitations
@@ -210,14 +276,14 @@ tests/
 * The frontend implements **log-scaled mel** (v2) and **PCEN-scaled mel**
   (v1 / SurfPerch). Every v1 / SurfPerch PCEN / freq-range / power constant is
   taken straight from the SavedModel's `graph_def`, not from chirp's source —
-  see [`docs/reverse-engineering.md`](docs/reverse-engineering.md).
-* `tensorflow[and-cuda]` is an **optional** dependency, used only by the two
-  scripts in `scripts/`. Training and inference at runtime need only `torch`,
-  `torchaudio`, and `timm`.
+  see [`docs/reverse-engineering.md`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/reverse-engineering.md).
+* TensorFlow is an **optional** dependency, used only by the scripts in
+  `scripts/`. Training and inference at runtime need only `torch`,
+  `torchaudio`, and `timm` (plus `soundfile` for `load_audio`).
 * v1, v2, and SurfPerch backbone weights are validated against the released
   Kaggle / HF checkpoints — all 437 (B1) or 494 (B3) backbone variables
   convert cleanly per version.
 
 ## Licence
 
-Apache-2.0, matching upstream Perch. See [LICENSE](LICENSE).
+Apache-2.0, matching upstream Perch. See [LICENSE](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).

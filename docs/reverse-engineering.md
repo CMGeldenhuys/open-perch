@@ -37,6 +37,11 @@ windows; 10 s and 15 s source clips are fed as consecutive non-overlapping
 | `spatial_embedding` |  1.3e-4  | 9.5e-3  | 0.999999 / 1.000000 |
 | `embedding`         |  3.0e-5  | 3.6e-4  | 1.000000 / 1.000000 |
 
+Re-measured on CPU against Kaggle's `perch_v2_cpu` v1 export (same weights;
+the HF mirror and Kaggle `perch_v2` only run on CUDA, see "Infrastructure
+quirks"): `spectrogram` 5.6e-7 / 1.0e-4, `spatial_embedding` 3.2e-6 / 2.7e-4,
+`embedding` 1.2e-6 / 2.0e-5 (mean / max abs), cosine 1.000000 on all three.
+
 The default tolerances (`--mean-abs-tol 1e-3 --max-abs-tol 2e-2
 --cosine-tol 0.9999`) PASS on all three tensors. The frontend reproduces
 the SavedModel's `spectrogram` op to float32-rounding precision; the
@@ -50,15 +55,18 @@ TF SavedModel, and stable across temporal position within longer clips.
 
 | Output         | mean abs | max abs | cosine (min / mean) |
 |----------------|---------:|--------:|--------------------:|
-| `frontend`     |  2.2e-6  | 3.7e-4  | 0.999995 / 0.999999 |
-| `embedding`    |  6.1e-5  | 1.3e-3  | 0.999997 / 0.999999 |
+| `frontend`     |  1.0e-8  | 4.1e-6  | 1.000000 / 1.000000 |
+| `embedding`    |  9.4e-6  | 2.2e-4  | 1.000000 / 1.000000 |
 
 The default tolerances (`--mean-abs-tol 1e-3 --max-abs-tol 2e-2
---cosine-tol 0.9999`) PASS on both tensors.  The v1 frontend now
+--cosine-tol 0.9999`) PASS on both tensors.  The v1 frontend
 reproduces the SavedModel's `frontend` op to float32-rounding precision
 across all eight synthetic clips (broadband noise, multiple pure
 tones, chirp sweep, AM, two-tone, silence) and across 5/10/15 s
-durations.
+durations.  These numbers use the **periodic** Hann window
+(`FrontendConfig.window_periodic=True`, see "Bugs uncovered" §9); with
+the symmetric window v2 uses, v1 sat at `frontend` 2.5e-6 / 3.7e-4 and
+`embedding` 6.3e-5 / 1.3e-3 (mean / max abs, cosine 0.999995).
 
 **SurfPerch** (B1, 1280-dim) — Kaggle `google/surfperch` v1
 (no HuggingFace mirror exists; pass `--source kaggle`):
@@ -66,7 +74,7 @@ durations.
 | Output         | mean abs | max abs | cosine (min / mean) |
 |----------------|---------:|--------:|--------------------:|
 | `frontend`     |  2.6e-5  | 6.6e-2  | 0.999857 / 0.999979 |
-| `embedding`    |  3.0e-4  | 8.1e-3  | 0.999915 / 0.999975 |
+| `embedding`    |  3.2e-4  | 8.1e-3  | 0.999915 / 0.999973 |
 
 `embedding` PASSes the default tolerances; `frontend` PASSes mean-abs
 and is within 2e-4 of the cosine bar but spikes to ~6.5% max-abs at
@@ -77,7 +85,9 @@ than v1's (`gain=0.5, root=2, bias=2`), so the same ULP-level fp noise
 from the EMA depthwise conv that's invisible at v1's parameters
 produces a ~0.07 spike at SurfPerch's.  Cosine across the whole
 spectrogram remains > 0.9998 on every clip, and the embedding head
-absorbs the boundary noise without trouble.
+absorbs the boundary noise without trouble.  (SurfPerch keeps the
+symmetric Hann window: the periodic one makes things much worse, with
+`frontend` max abs 1.03 and cosine 0.9925.)
 
 These numbers were unlocked by reverse-engineering every frontend
 constant directly from the SavedModel's `graph_def` (see "Bugs
@@ -166,7 +176,8 @@ In the order they were caught:
      not `kernel_size // 2 = 320`. This is by far the biggest single
      source of error — it offsets every frame by ~160 samples.
    - **Symmetric Hann** (divisor `N−1`), not periodic Hann (divisor `N`).
-     PyTorch: `torch.hann_window(N, periodic=False)`.
+     PyTorch: `torch.hann_window(N, periodic=False)`.  (True for v2 and
+     SurfPerch; v1 turned out to be periodic, see §9.)
    - **Conv-style framing** (`unfold` + per-frame `rfft`), not
      `torch.stft`. Even with matching padding and window, `torch.stft`
      rounds slightly differently from the unfold+rfft path the
@@ -256,9 +267,13 @@ In the order they were caught:
      factor is `window_scale ** power`.  Our PT impl now matches.
    * The Hann window is stored as `Const_1`, sum = 320.0 exactly,
      consistent with `periodic=True` (`hann_window(640, periodic=True)`
-     also sums to 320).  We retain `periodic=False` for consistency
-     with v2; the ~0.16% scale gap is negligible relative to other
-     residuals.
+     also sums to 320).  This was first kept at `periodic=False` for
+     consistency with v2, on the theory that the ~0.16% scale gap was
+     negligible.  Once the other residuals were gone it no longer was:
+     the periodic window cuts the v1 `frontend` error from 2.5e-6 / 3.7e-4
+     to 1.0e-8 / 4.1e-6 (mean / max abs) and the `embedding` max abs
+     from 1.3e-3 to 2.2e-4, so v1 now sets
+     `FrontendConfig.window_periodic=True`.
 
    With these fixes, the v1 embedding cosine jumped from ~0.53 to
    **0.989**.  No fitting was involved — every value above is a direct
@@ -316,13 +331,95 @@ In the order they were caught:
     (6 heads × `{bias, kernel}` for `family/genus/order/label/
     fsd50k_label/reef_label`, vs v1's 8 leaves for 4 heads).
 
+## Perch's wrapper preprocessing (perch-hoplite)
+
+All of the parity results above feed *identical* 32 kHz windows to the
+SavedModel and to the port, so they say nothing about what happens to a
+recording *before* the SavedModel.  That lives in perch-hoplite's Python
+wrapper, `TaxonomyModelTF.batch_embed`, which is how v1 (`perch_8`), v2
+and SurfPerch are all run (every preset: 5 s window, 5 s hop, 32 kHz,
+`target_peak=0.25`):
+
+1. `audio_io.load_audio_window_soundfile`: soundfile read (float64),
+   keep the **first channel** (`a[:, 0]`, not the channel mean),
+   `librosa.resample(res_type="polyphase")`, which is
+   `scipy.signal.resample_poly(y, tgt // g, src // g)` with a Kaiser
+   (β = 5) windowed-sinc FIR; cast to float32.
+2. `EmbeddingModel.frame_audio`: a clip shorter than one window is
+   **centre-padded** (`librosa.util.pad_center`); then
+   `librosa.util.frame`, which **drops the trailing partial window**.
+3. `EmbeddingModel.normalize_audio`: per window, subtract the mean (pad
+   zeros included), divide by the absolute peak, multiply by 0.25.
+
+**The bug.** open-perch's own README / notebook (`load_clip`) and
+`compare_outputs.py --audio` originally did none of this: channel mean,
+`torchaudio.functional.resample` (a different filter), right-padding into an
+extra window, and no normalisation.  A few-shot detection benchmark built on
+open-perch measured the cost at **~0.037 mAP** (0.401 vs 0.439 at k = 10).
+Replacing its chunker with a hoplite-faithful one (first channel,
+`resample_poly`, centre pad / drop tail, peak norm) closed the gap to
+1e-5 mAP of the TF pipeline.
+
+**The fix.** `open_perch.audio` (`load_audio`, `resample`, `frame_audio`,
+`normalize_audio`) and `PerchModel.preprocess` / `embed_audio` reproduce
+the three steps.  The default resampler is a pure-torch port of
+`resample_poly`: the FIR filter is the same `firwin(2·10·max(up, down) + 1,
+1 / max(up, down), ("kaiser", 5.0))` × up, and with scipy's
+`n_pre_pad` / `n_pre_remove` bookkeeping folded in, output `n` is the
+centred sum `y[n] = Σᵢ x[i]·h[n·down − i·up + half_len]`.  Splitting
+`n = up·k + j` makes each output phase `j` a stride-`down` correlation with
+its own sub-filter, so the resampler is a few `conv1d` calls with one output
+channel per phase, interleaved, and never zero-stuffs the input (44.1 → 32 kHz
+has up = 320).  It matches scipy to ~1e-15 in float64 (measured;
+`tests/test_audio.py` asserts ≤ 1e-10 in float64 and ≤ 1e-6 in float32).
+
+**End-to-end parity** (`scripts/compare_hoplite.py`): hoplite's
+`load_audio_window_soundfile` + `TaxonomyModelTF` (TF SavedModels, CPU) vs
+`open_perch.load_audio` + `model.preprocess` / `model.embed_audio`, on
+synthetic wavs (16 kHz mono 3 s / 12.3 s / 30 s, 48 kHz stereo 7.3 s,
+44.1 kHz mono 10 s).  Worst case over clips; "windows" counts the clips
+where the number of windows differed from hoplite's.  v2 is the
+`perch_v2_cpu` export.
+
+| Model     | `resample_method` | window max abs | embedding max abs | 1 − cosine (max) | windows |
+|-----------|-------------------|---------------:|------------------:|-----------------:|--------:|
+| v1        | `polyphase`       | 4.7e-10 | 6.8e-5 | 6.0e-8 | 0 |
+| v1        | `scipy`           | 4.7e-10 | 6.8e-5 | 6.0e-8 | 0 |
+| v1        | `torchaudio`      | 1.4e-2  | 1.2e-1 | 5.3e-3 | 0 |
+| v1        | old README recipe | 4.4e-1  | 6.0e-1 | 7.4e-1 | 2 |
+| v2        | `polyphase`       | 4.7e-10 | 1.7e-6 | 1.8e-7 | 0 |
+| v2        | `scipy`           | 4.7e-10 | 1.7e-6 | 1.8e-7 | 0 |
+| v2        | `torchaudio`      | 1.4e-2  | 9.4e-2 | 7.9e-3 | 0 |
+| v2        | old README recipe | 4.4e-1  | 5.8e-1 | 6.7e-1 | 2 |
+| SurfPerch | `polyphase`       | 4.7e-10 | 6.2e-6 | 1.2e-7 | 0 |
+| SurfPerch | `scipy`           | 4.7e-10 | 6.2e-6 | 1.2e-7 | 0 |
+| SurfPerch | `torchaudio`      | 1.4e-2  | 8.1e-2 | 3.6e-2 | 0 |
+| SurfPerch | old README recipe | 4.4e-1  | 3.4e-1 | 7.6e-1 | 2 |
+
+The Perch-equivalent methods agree with hoplite's windows below float32
+resolution and with its embeddings to cosine > 0.9999998 (the embedding
+max abs is the port's own SavedModel residual, as in the tables above).
+`torchaudio` misses the 0.9999 bar on every model, worst on SurfPerch,
+whose PCEN frontend is the most sensitive.  The old recipe is worst on the
+stereo clip, where the channel mean differs from the first channel
+(cosine 0.24–0.33), and also adds a spurious padded window on the 12.3 s
+and 7.3 s clips.
+
+**Silent windows are undefined in hoplite.** `normalize_audio` calls
+`np.divide(x, peak, where=peak > 0)` without `out=`, so an all-zero window
+comes back as *uninitialised memory*: values up to 1e35 in the silence clip
+above, and non-finite TF embeddings.  open-perch returns zeros for such
+windows, and `compare_hoplite.py` reports them as `UNDEF`.
+
 ## Infrastructure quirks
 
 * The SavedModel is JAX-exported through `jax_export.export` with
   `platforms=["cuda"]` baked in. `tensorflow-cpu` errors out with
   *"The current platform CPU is not among the platforms required by the
-  module: [CUDA]"* — install `tensorflow[and-cuda]` instead. The conversion
-  extra in `pyproject.toml` already picks the right wheel per platform.
+  module: [CUDA]"* — run it on a CUDA-enabled TensorFlow, or use Kaggle's
+  `bird-vocalization-classifier/tensorFlow2/perch_v2_cpu` export, which
+  carries the same weights and runs on CPU (that is what the CPU
+  re-measurement in "Parity results" used).
 * On CUDA 13 drivers with the cuDNN 9.x bundled in TF 2.21, cuDNN's
   autotuner fails on a few depthwise / 1×1 conv shapes
   (*"Autotuner could not find any supported configs for HLO..."*) or hits

@@ -10,8 +10,7 @@ significantly -- magnitude scaling (PCEN for v1; log for v2).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Union
-
+from typing import Literal
 
 PerchVersion = Literal["v1", "v2", "surfperch"]
 
@@ -48,7 +47,7 @@ class PCENScalingConfig:
     conv_width: int = 256
 
 
-ScalingConfig = Union[LogScalingConfig, PCENScalingConfig]
+ScalingConfig = LogScalingConfig | PCENScalingConfig
 
 
 FramePadMode = Literal["centered", "left"]
@@ -72,6 +71,13 @@ class FrontendConfig:
     # computes with ``pad_total = K`` and then ``StridedSlice`` drops the
     # last frame — equivalent to left-only pad ``K-S`` with no right pad.
     pad_mode: FramePadMode = "centered"
+    # Hann window convention.  ``False``: symmetric (divisor N-1, sum 319.5
+    # for N=640), used by v2 and SurfPerch.  ``True``: periodic (divisor N,
+    # sum 320), used by v1 -- its SavedModel stores the window as ``Const_1``
+    # with sum exactly 320.  Each choice was confirmed against SavedModel
+    # parity (scripts/compare_outputs.py); swapping it costs v1 ~100x in
+    # frontend max-abs and drops SurfPerch's frontend cosine to ~0.993.
+    window_periodic: bool = False
 
     @property
     def num_samples(self) -> int:
@@ -107,10 +113,11 @@ class PerchConfig:
     frontend: FrontendConfig = field(default_factory=FrontendConfig)
 
 
-# v1's frontend uses PCEN scaling, 160 mel bins, and a 50 Hz lower edge --
-# all from chirp's ``presets.get_new_pcen_melspec_config``.  STFT params
-# (kernel=640, stride=320, n_fft=1024) match v2 because both presets call
-# ``get_melspec_defaults`` with ``sample_rate_hz=32000`` and
+# v1's frontend uses PCEN scaling, 160 mel bins and a 60 Hz - 10 kHz mel
+# range.  Chirp's ``presets.get_new_pcen_melspec_config`` suggests 50 Hz -
+# 16 kHz, but the released SavedModel disagrees (see ``freq_min`` below).
+# STFT params (kernel=640, stride=320, n_fft=1024) match v2 because both
+# presets call ``get_melspec_defaults`` with ``sample_rate_hz=32000`` and
 # ``frame_rate_hz=100``.
 PERCH_V1_CONFIG = PerchConfig(
     version="v1",
@@ -139,6 +146,8 @@ PERCH_V1_CONFIG = PerchConfig(
         # ``pad_total=640`` (320 each side); a ``StridedSlice`` then drops the
         # last frame.  Equivalent to left-only pad of K-S=320 — see Bugs §11.
         pad_mode="left",
+        # `Const_1` (the Hann window) sums to exactly 320 = N/2: periodic.
+        window_periodic=True,
         # Recovered from the binary's `linear_to_mel_weight_matrix`
         # Const chain: the Cast inputs to the band-edge `log1p(f/700)`
         # are 60 (int32) and 10000 (int32).  Chirp's public
