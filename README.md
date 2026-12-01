@@ -55,8 +55,10 @@ SHA-256 prefix in its file name. `"v1"` and `"surfperch"` work the same way
 `weights_path="perch_v2.pt"` instead. With neither argument the model is
 randomly initialised.
 
-`embed_audio` switches the model to eval mode and disables gradients for the
-call, then restores the previous mode.
+`load_perch` returns the model in training mode, like any freshly built
+`nn.Module`. `embed_audio` (and `embed`) switch to eval mode and disable
+gradients for the call, then restore the previous mode; call `model.eval()`
+before calling `model(audio)` directly for inference.
 
 **torch.hub.** Without installing the package (torch.hub needs `torch`,
 `torchaudio`, `timm` and `numpy`):
