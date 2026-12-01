@@ -61,3 +61,18 @@ def test_backward_pass_runs() -> None:
     stem = bb.encoder.conv_stem
     assert stem.weight.grad is not None
     assert torch.isfinite(stem.weight.grad).all()
+
+
+def test_stage_hooks_capture_nothing_after_want_stages_call() -> None:
+    """After one ``want_stages=True`` call the hooks must not keep capturing:
+    otherwise every later forward leaks 7 stage maps (and their graphs)."""
+    cfg = PERCH_V1_CONFIG
+    bb = EfficientNetBackbone(cfg).eval()
+    x = torch.zeros(1, 1, cfg.frontend.num_frames, cfg.frontend.n_mels)
+    with torch.no_grad():
+        with_stages = bb(x, want_stages=True)
+        assert len(with_stages.stages) == len(bb.encoder.blocks)
+        plain = bb(x)
+        bb(x)
+    assert plain.stages == []
+    assert len(bb._stage_cache) == 0
