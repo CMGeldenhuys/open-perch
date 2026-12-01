@@ -12,6 +12,17 @@ preprocessing that Perch's own Python wrapper applies to a recording. Classifica
 included. The architecture and weights are the work of the Perch / SurfPerch
 authors; see [Attribution](#attribution).
 
+> **Disclaimer.** open-perch is an independent, unofficial reimplementation.
+> It is not affiliated with, endorsed by or supported by Google LLC or the
+> authors of Perch and SurfPerch, and it is not an official Google product.
+> The names "Perch" and "SurfPerch" are used only to identify the original
+> models from which this port and its converted weights derive. The port is a
+> best-effort reproduction, provided "as is", without warranties or conditions
+> of any kind, express or implied, including any warranty that it reproduces
+> the behaviour of the original models. You are responsible for validating it
+> for your use; see sections 7 and 8 of the
+> [Apache License 2.0](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
+
 ## Install
 
 ```sh
@@ -318,6 +329,16 @@ licence.
 * Original code: <https://github.com/google-research/perch> (Apache-2.0).
 * Inference tooling: <https://github.com/google-research/perch-hoplite>.
 * HF mirror used by the converter: <https://huggingface.co/cgeorgiaw/Perch>.
+
+The converted weights (`weights="DEFAULT"`, release `weights-v1`) are derived
+from Google's Apache-2.0 SavedModels on Kaggle: Perch v1
+(`google/bird-vocalization-classifier`, variation
+`bird-vocalization-classifier`, version 8; Copyright 2023, 2025 Google, LLC),
+Perch v2 (same model, variation `perch_v2`, version 2; Copyright 2025
+Google, LLC) and SurfPerch (`google/surfperch`, variation `1`, version 1;
+Copyright 2024 Google, LLC). The only change is the conversion to PyTorch
+state_dicts (tensors renamed and their axes permuted; values unchanged). See
+[NOTICE](https://github.com/CMGeldenhuys/open-perch/blob/master/NOTICE).
 
 ## Licence
 
