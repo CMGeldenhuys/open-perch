@@ -1,5 +1,8 @@
 """Faithful PyTorch reimplementation of the Perch v1 / v2 / SurfPerch encoders.
 
+An independent, unofficial, best-effort port: not affiliated with or endorsed
+by Google, and provided "as is" without warranty (Apache License 2.0, §7-8).
+
 Quickstart::
 
     from open_perch import load_audio, load_perch

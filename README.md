@@ -12,6 +12,17 @@ preprocessing that Perch's own Python wrapper applies to a recording. Classifica
 included. The architecture and weights are the work of the Perch / SurfPerch
 authors; see [Attribution](#attribution).
 
+> **Disclaimer.** open-perch is an independent, unofficial reimplementation.
+> It is not affiliated with, endorsed by or supported by Google LLC or the
+> authors of Perch and SurfPerch, and it is not an official Google product.
+> The names "Perch" and "SurfPerch" are used only to identify the original
+> models from which this port and its converted weights derive. The port is a
+> best-effort reproduction, provided "as is", without warranties or conditions
+> of any kind, express or implied, including any warranty that it reproduces
+> the behaviour of the original models. You are responsible for validating it
+> for your use; see sections 7 and 8 of the
+> [Apache License 2.0](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
+
 ## Install
 
 ```sh

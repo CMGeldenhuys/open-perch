@@ -1,7 +1,7 @@
 [project]
 name = "open-perch"
 dynamic = ["version"]
-description = "Faithful PyTorch reimplementation of Google's Perch v1/v2 and SurfPerch bioacoustic embedders (encoder + mel-spec frontend) for fine-tuning. Reimplementation; original weights belong to the Perch authors."
+description = "Unofficial PyTorch reimplementation of Google's Perch v1/v2 and SurfPerch bioacoustic embedders (encoder + mel-spec frontend) for fine-tuning. Not affiliated with or endorsed by Google; architecture and original weights are the Perch authors' work."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
