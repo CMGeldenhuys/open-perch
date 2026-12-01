@@ -253,9 +253,13 @@ class PerchModel(nn.Module):
         frames = self._frames(audio.to(device), sample_rate, resample_method, hop_seconds)
         lead = frames.shape[:-1]
         total = lead.numel()
-        step = total if batch_size is None else batch_size
-        if step <= 0:
+        if batch_size is not None and batch_size <= 0:
             raise ValueError(f"batch_size must be positive or None, got {batch_size}")
+        if total == 0:  # e.g. an empty batch: nothing to embed (and nothing to cat)
+            return torch.zeros(
+                (*lead, self.embedding_dim), dtype=self.frontend.window.dtype, device=device
+            )
+        step = total if batch_size is None else batch_size
         with _eval_mode(self):
             embs = []
             for start in range(0, total, step):

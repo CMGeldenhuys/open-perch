@@ -225,3 +225,13 @@ def test_preprocess_does_not_import_optional_deps() -> None:
         "assert not bad, bad\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("batch_size", [64, None])
+def test_embed_audio_empty_batch(v1_model: PerchModel, batch_size: int | None) -> None:
+    """A ``(0, samples)`` batch gives an empty ``(0, n_windows, D)`` result."""
+    sr = v1_model.cfg.frontend.sample_rate      # no resampling: exercises the batching
+    audio = torch.zeros(0, 12 * sr)
+    emb = v1_model.embed_audio(audio, sr, batch_size=batch_size)
+    assert emb.shape == (0, 2, v1_model.embedding_dim)
+    assert emb.dtype == torch.float32
