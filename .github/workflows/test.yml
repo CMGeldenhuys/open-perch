@@ -36,3 +36,39 @@ jobs:
 
       - name: Test
         run: uv run --no-sync pytest -q
+
+  package:
+    name: Build and smoke-test distributions
+    runs-on: ubuntu-latest
+    env:
+      # PyPI torch is the multi-GB CUDA build.  With --index and uv's default
+      # first-index strategy, every package the CPU index carries resolves
+      # from it: torch, torchaudio and torchvision (a timm dependency, which
+      # must match torch) come out as +cpu builds; timm etc. come from PyPI.
+      # Avoid --index-strategy unsafe-best-match: it can pick CUDA torch from
+      # PyPI whenever PyPI is a version ahead.
+      CPU_INDEX: https://download.pytorch.org/whl/cpu
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # hatch-vcs derives the version from git history
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.13"
+
+      - name: Build
+        run: uv build
+
+      - name: Check metadata
+        run: uvx twine check dist/*
+
+      # Install each distribution on its own, with only the runtime deps, and
+      # check that nothing crucial was left out of it (see tests/smoke_test.py).
+      - name: Smoke test (wheel)
+        run: uv run --isolated --no-project --index "$CPU_INDEX" --with dist/*.whl tests/smoke_test.py
+
+      - name: Smoke test (source distribution)
+        run: uv run --isolated --no-project --index "$CPU_INDEX" --with dist/*.tar.gz tests/smoke_test.py

@@ -91,4 +91,7 @@ ignore = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Not pytest's default, which adds *_test.py: tests/smoke_test.py is a plain
+# script run against an installed wheel/sdist (see .github/workflows/test.yml).
+python_files = ["test_*.py"]
 addopts = "-ra"
