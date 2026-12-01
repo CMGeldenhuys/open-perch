@@ -333,6 +333,15 @@ def test_resample_empty_input(src: int) -> None:
     assert scipy_resample(np.zeros((3, 0)), src, TARGET_SR).shape == (3, 0)
 
 
+
+@pytest.mark.parametrize("method", ["polyphase", "scipy", "torchaudio"])
+def test_resample_empty_batch(method: str) -> None:
+    """A ``(0, n)`` batch resamples to ``(0, n_out)``, as scipy does, so an
+    empty batch reaches ``embed_audio`` instead of failing in a reshape."""
+    out = resample(torch.zeros(0, 1_000), 16_000, TARGET_SR, method=method)
+    assert out.shape == (0, 2_000)
+    assert scipy_resample(np.zeros((0, 1_000)), 16_000, TARGET_SR).shape == (0, 2_000)
+
 def test_polyphase_cache_built_in_inference_mode_supports_autograd() -> None:
     # The polyphase filters are cached per (up, down).  If the first call for
     # a ratio happens under torch.inference_mode(), the cached tensors must
