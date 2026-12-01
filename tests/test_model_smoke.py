@@ -145,6 +145,42 @@ def test_embed_audio_batch_size_does_not_change_result(v1_model: PerchModel) -> 
     torch.testing.assert_close(a, b)
 
 
+def test_embed_audio_normalises_one_batch_at_a_time(
+    v1_model: PerchModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows are normalised per batch, never all at once, so overlapping
+    hops on a long recording don't materialise every window in memory."""
+    import open_perch.model as model_mod
+
+    seen: list[int] = []
+    real = model_mod.normalize_audio
+
+    def spy(frames: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+        seen.append(frames.reshape(-1, frames.shape[-1]).shape[0])
+        return real(frames, *args, **kwargs)
+
+    monkeypatch.setattr(model_mod, "normalize_audio", spy)
+    v1_model.embed_audio(torch.randn(2, 11 * 32_000), 32_000, hop_seconds=1.0, batch_size=3)
+    assert seen and max(seen) <= 3
+    assert sum(seen) == 2 * 7  # every window normalised exactly once
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_embed_audio_peak_memory_does_not_grow_with_windows() -> None:
+    model = PerchModel("v1").cuda()
+
+    def peak_extra(seconds: int) -> int:
+        audio = torch.randn(seconds * 32_000, device="cuda")
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+        model.embed_audio(audio, 32_000, hop_seconds=1.0, batch_size=4)
+        return torch.cuda.max_memory_allocated() - base
+
+    short, long = peak_extra(60), peak_extra(600)   # 56 vs 596 windows
+    assert long < 2 * short, (short, long)
+
+
 def test_forward_stays_raw(v1_model: PerchModel) -> None:
     """``forward`` applies no normalisation: input gain changes the spectrogram."""
     audio = 0.1 * torch.randn(1, v1_model.cfg.frontend.num_samples)
