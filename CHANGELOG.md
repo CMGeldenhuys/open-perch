@@ -7,9 +7,24 @@ First PyPI release.
 ### Added
 
 - PyTorch ports of the Perch v1, Perch v2 and SurfPerch encoders and their
-  mel-spectrogram frontends (`PerchModel`, `load_perch`), plus a converter
-  from the official TF SavedModels (`open-perch convert`, behind the `[conversion]` extra) and a
-  SavedModel parity check (`scripts/compare_outputs.py`).
+  mel-spectrogram frontends (`PerchModel`, `load_perch`), plus a SavedModel
+  parity check (`scripts/compare_outputs.py`).
+- Pretrained weights: `load_perch(version, weights="DEFAULT")` downloads the
+  converted weights from the `weights-v1` GitHub release into torch.hub's
+  cache and checks them against the SHA-256 prefix in the file name.
+  `PerchWeights.V1` / `.V2` / `.SURFPERCH` (or their names) select weights
+  explicitly; `weights_path=` loads a local `.pt` file.
+  `scripts/prepare_weights_release.py` builds the release assets.
+- torch.hub entry points `perch_v1`, `perch_v2` and `surfperch`
+  (`hubconf.py`, `open_perch.hub`):
+  `torch.hub.load("CMGeldenhuys/open-perch", "perch_v2", weights="DEFAULT")`.
+- `open-perch convert` (also `python -m open_perch convert`): the converter
+  from the official TF SavedModels, formerly `scripts/convert_checkpoint.py`,
+  now ships in the package as `open_perch.convert`, so it works from a pip
+  install. `--source` is `kaggle` (default), `hf` (v2 only) or `local`;
+  `--strict-load` became `--check-load` and loads strictly. TensorFlow,
+  kagglehub and huggingface-hub are imported lazily and stay behind the
+  `[conversion]` extra; they are not runtime dependencies.
 - `open_perch.audio`: the preprocessing Perch's Python wrapper
   (perch-hoplite's `TaxonomyModelTF`) applies before the model:
   `load_audio` (first channel, polyphase resample), `resample` (a pure-torch
@@ -19,9 +34,18 @@ First PyPI release.
 - `PerchModel.preprocess` and `PerchModel.embed_audio` for Perch-equivalent
   windows and embeddings from audio at any sample rate. `forward()` is
   unchanged and still takes raw 32 kHz windows, like the SavedModel.
+  `embed_audio` gathers, normalises and embeds `batch_size` windows at a time
+  (default 64), so memory stays bounded with overlapping hops (10 min of
+  audio, 1 s hop, `batch_size=4`, v1 on CUDA: 1092 MB → 90 MB peak extra
+  memory).
+- Typing and API docs: the package ships `py.typed`, the public API has
+  docstrings, `ResampleMethod` is exported, and `embed_audio` takes
+  `resample_method`, `hop_seconds` and `target_peak` as explicit keyword
+  parameters instead of `**kwargs`.
 - `scripts/compare_hoplite.py`: end-to-end parity against perch-hoplite's TF
   pipeline, starting from wav files.
-- Extras: `[audio]` (soundfile), `[scipy]` (reference resampler).
+- Extras: `[audio]` (soundfile), `[scipy]` (reference resampler),
+  `[conversion]` (TensorFlow, kagglehub, huggingface-hub; converter only).
 - CI: ruff + pytest on Python 3.10 and 3.13; releases are gated on it.
 
 ### Fixed
@@ -33,3 +57,10 @@ First PyPI release.
 - Perch v1 uses a periodic Hann window (`FrontendConfig.window_periodic`),
   which brings its frontend to float32-rounding parity with the SavedModel
   (max abs 3.7e-4 → 4.1e-6).
+- `embed` and `embed_audio` restore every submodule's train/eval flag
+  afterwards. They used to reset the whole model to one mode, so a BatchNorm
+  frozen with `.eval()` during fine-tuning came back in training mode.
+- The polyphase resampler's filter cache is built outside
+  `torch.inference_mode()`. A first `resample()` call under inference mode
+  used to cache inference tensors, and later autograd calls on CPU failed
+  with "Inference tensors cannot be saved for backward".
