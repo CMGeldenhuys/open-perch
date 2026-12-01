@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from open_perch import __version__
@@ -23,7 +24,9 @@ def main(argv: list[str] | None = None) -> int:
       argv: arguments without the program name; defaults to ``sys.argv[1:]``.
 
     Returns:
-      The process exit code: 0 on success, 2 if the subcommand failed.
+      The process exit code: 0 on success, 2 if the subcommand failed.  With
+      ``OPEN_PERCH_DEBUG=1`` in the environment a failure is re-raised, with
+      its full traceback, instead.
     """
     parser = argparse.ArgumentParser(
         prog="open-perch",
@@ -51,7 +54,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.run(args)
     except (ImportError, ValueError, RuntimeError) as e:
+        if os.environ.get("OPEN_PERCH_DEBUG") == "1":
+            raise
         print(f"open-perch {args.command}: error: {e}", file=sys.stderr)
+        if e.__cause__ is not None:
+            cause = e.__cause__
+            print(f"  caused by: {type(cause).__name__}: {cause}", file=sys.stderr)
+        print("  (set OPEN_PERCH_DEBUG=1 for the full traceback)", file=sys.stderr)
         return 2
 
 

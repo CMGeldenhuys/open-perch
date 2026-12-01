@@ -81,7 +81,7 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
       Path of the unpacked SavedModel directory.
 
     Raises:
-      ImportError: kagglehub / huggingface_hub is not installed.
+      ImportError: kagglehub / huggingface_hub could not be imported.
       ValueError: unknown ``source``, ``"local"`` without ``path``, or v1
         requested from ``"hf"`` without ``path``.
     """
@@ -94,7 +94,7 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
         try:
             from huggingface_hub import snapshot_download
         except ImportError as e:
-            raise ImportError(f"huggingface_hub is not installed: {_EXTRA_HINT}") from e
+            raise ImportError(f"could not import huggingface_hub ({e}): {_EXTRA_HINT}") from e
         if path is None and version == "v1":
             # `cgeorgiaw/Perch` hosts the v2 SavedModel only.  There is no
             # canonical HF mirror of v1 -- use Kaggle, or pass an explicit
@@ -112,7 +112,7 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
         try:
             import kagglehub
         except ImportError as e:
-            raise ImportError(f"kagglehub is not installed: {_EXTRA_HINT}") from e
+            raise ImportError(f"could not import kagglehub ({e}): {_EXTRA_HINT}") from e
         # The Kaggle "variation" slug differs from the open-perch version
         # string: v1 was published under the model's own slug
         # (`bird-vocalization-classifier`) before the v2 release introduced
@@ -174,7 +174,7 @@ def load_tf_variables_named(savedmodel_dir: Path) -> list[ParsedVar]:
     try:
         import tensorflow as tf
     except ImportError as e:
-        raise ImportError(f"tensorflow is not installed: {_EXTRA_HINT}") from e
+        raise ImportError(f"could not import tensorflow ({e}): {_EXTRA_HINT}") from e
 
     logger.info(f"[tf] loading SavedModel from {savedmodel_dir}")
     obj = tf.saved_model.load(str(savedmodel_dir))
@@ -305,7 +305,7 @@ def load_tf_variables_indexed(
     try:
         import tensorflow as tf
     except ImportError as e:
-        raise ImportError(f"tensorflow is not installed: {_EXTRA_HINT}") from e
+        raise ImportError(f"could not import tensorflow ({e}): {_EXTRA_HINT}") from e
 
     logger.info(f"[tf] loading SavedModel from {savedmodel_dir}")
     ckpt_path = str(savedmodel_dir / "variables" / "variables")
@@ -716,7 +716,7 @@ def convert_checkpoint(
       version, timm architecture and how many TF variables were used.
 
     Raises:
-      ImportError: the ``[conversion]`` extra is not installed.
+      ImportError: the ``[conversion]`` extra could not be imported.
       ValueError: bad ``source`` / ``path`` combination.
       RuntimeError: the SavedModel does not have the expected layout.
     """

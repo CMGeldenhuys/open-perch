@@ -96,3 +96,48 @@ def test_kaggle_default_handles_pin_the_released_versions(
 
     assert str(resolve_source("kaggle", None, version)) == "/fake/savedmodel"
     assert seen == [handle]
+
+
+def test_cli_import_error_names_the_real_cause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An installed-but-broken dependency must not be reported as missing."""
+    from open_perch.cli import main
+
+    monkeypatch.delenv("OPEN_PERCH_DEBUG", raising=False)
+    monkeypatch.setitem(sys.modules, "kagglehub", None)  # import fails, installed or not
+    assert main(["convert", "--version", "v1", "--out", "x.pt"]) == 2
+    err = capsys.readouterr().err
+    assert "is not installed" not in err
+    assert "could not import kagglehub (" in err
+    assert "pip install 'open-perch[conversion]'" in err
+    assert "OPEN_PERCH_DEBUG=1" in err
+
+
+def _raise_chained(_args: object) -> int:
+    raise RuntimeError("conversion failed") from ValueError("the underlying reason")
+
+
+def test_cli_reports_the_cause(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import open_perch.convert
+    from open_perch.cli import main
+
+    monkeypatch.delenv("OPEN_PERCH_DEBUG", raising=False)
+    monkeypatch.setattr(open_perch.convert, "run", _raise_chained)
+    assert main(["convert", "--version", "v1", "--out", "x.pt"]) == 2
+    err = capsys.readouterr().err
+    assert "conversion failed" in err
+    assert "the underlying reason" in err
+
+
+def test_cli_debug_env_reraises(monkeypatch: pytest.MonkeyPatch) -> None:
+    import open_perch.convert
+    from open_perch.cli import main
+
+    monkeypatch.setenv("OPEN_PERCH_DEBUG", "1")
+    monkeypatch.setattr(open_perch.convert, "run", _raise_chained)
+    with pytest.raises(RuntimeError, match="conversion failed") as info:
+        main(["convert", "--version", "v1", "--out", "x.pt"])
+    assert isinstance(info.value.__cause__, ValueError)
