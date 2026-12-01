@@ -106,6 +106,42 @@ def test_hub_entry_points_document_themselves() -> None:
         assert "weights" in doc and "DEFAULT" in doc
 
 
+def test_torch_hub_load_leaves_sys_path_unchanged() -> None:
+    import sys
+
+    before = list(sys.path)
+    torch.hub.load(str(REPO_ROOT), "perch_v1", source="local", weights=None)
+    assert sys.path == before
+
+
+def _exec_hubconf() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hubconf", REPO_ROOT / "hubconf.py")
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+def test_hubconf_warns_when_another_open_perch_is_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ``open_perch`` imported from elsewhere wins; say so, but don't fail."""
+    import sys
+    import types
+    import warnings
+
+    import open_perch.hub  # noqa: F401  (the entry points the fake parent resolves to)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _exec_hubconf()                  # this checkout's copy: no warning
+
+    other = types.ModuleType("open_perch")
+    other.__file__ = "/elsewhere/site-packages/open_perch/__init__.py"
+    monkeypatch.setitem(sys.modules, "open_perch", other)
+    with pytest.warns(UserWarning, match="/elsewhere/site-packages/open_perch"):
+        _exec_hubconf()
+
+
 @pytest.mark.skipif(
     os.environ.get("OPEN_PERCH_NETWORK_TESTS") != "1",
     reason="set OPEN_PERCH_NETWORK_TESTS=1 to download the released weights",
