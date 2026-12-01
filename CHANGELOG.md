@@ -8,7 +8,7 @@ First PyPI release.
 
 - PyTorch ports of the Perch v1, Perch v2 and SurfPerch encoders and their
   mel-spectrogram frontends (`PerchModel`, `load_perch`), plus a converter
-  from the official TF SavedModels (`scripts/convert_checkpoint.py`) and a
+  from the official TF SavedModels (`open-perch convert`, behind the `[conversion]` extra) and a
   SavedModel parity check (`scripts/compare_outputs.py`).
 - `open_perch.audio`: the preprocessing Perch's Python wrapper
   (perch-hoplite's `TaxonomyModelTF`) applies before the model:
