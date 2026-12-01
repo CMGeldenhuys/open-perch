@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TypedDict
 
 import torch
@@ -33,6 +35,23 @@ class PerchOutputs(TypedDict, total=True):
 class PerchOutputsFull(PerchOutputs, total=False):
     stages: list[Tensor]  # per-stage spatial maps (only if want_stages=True)
     spectrogram: Tensor   # (B, 1, T, F) log-mel (only if want_spectrogram=True)
+
+
+@contextmanager
+def _eval_mode(module: nn.Module) -> Iterator[None]:
+    """Put ``module`` in eval mode, then restore every submodule's own flag.
+
+    ``module.train(flag)`` would set all submodules to ``flag``, undoing any
+    per-module choice the caller made (e.g. a BatchNorm frozen with
+    ``.eval()`` while fine-tuning).
+    """
+    flags = [(m, m.training) for m in module.modules()]
+    module.eval()
+    try:
+        yield
+    finally:
+        for m, flag in flags:
+            m.training = flag
 
 
 class PerchModel(nn.Module):
@@ -96,12 +115,8 @@ class PerchModel(nn.Module):
     @torch.no_grad()
     def embed(self, audio: Tensor) -> Tensor:
         """Convenience: returns the (B, D) embedding only, eval-mode safe."""
-        was_training = self.training
-        self.eval()
-        try:
+        with _eval_mode(self):
             return self.forward(audio)["embedding"]
-        finally:
-            self.train(was_training)
 
     def preprocess(
         self,
@@ -132,6 +147,18 @@ class PerchModel(nn.Module):
         Returns:
           ``(..., n_windows, num_samples)`` on ``audio``'s device.
         """
+        frames = self._frames(audio, sample_rate, resample_method, hop_seconds)
+        return normalize_audio(frames, target_peak)
+
+    def _frames(
+        self,
+        audio: Tensor,
+        sample_rate: int,
+        resample_method: ResampleMethod,
+        hop_seconds: float | None,
+    ) -> Tensor:
+        """Resample and frame, without normalising.  Usually a strided view,
+        so overlapping windows cost no extra memory until they are copied."""
         if audio.ndim not in (1, 2):
             raise ValueError(
                 f"audio must be (samples,) or (B, samples) mono audio, got shape "
@@ -142,7 +169,7 @@ class PerchModel(nn.Module):
         # hoplite: hop_length = int(hop_size_s * sample_rate) (truncates).
         hop = window if hop_seconds is None else int(hop_seconds * fe.sample_rate)
         audio = resample(audio, sample_rate, fe.sample_rate, method=resample_method)
-        return normalize_audio(frame_audio(audio, window, hop), target_peak)
+        return frame_audio(audio, window, hop)
 
     @torch.no_grad()
     def embed_audio(
@@ -161,22 +188,30 @@ class PerchModel(nn.Module):
 
         Returns ``(..., n_windows, D)``.
         """
+        target_peak = preprocess_kwargs.pop("target_peak", PERCH_TARGET_PEAK)
         device = self.frontend.window.device
-        frames = self.preprocess(audio.to(device), sample_rate, **preprocess_kwargs)
+        # Unnormalised windows, usually a view: with overlapping hops a copy of
+        # every window can be many times the recording, so windows are only
+        # gathered, normalised and embedded one batch at a time.
+        frames = self._frames(
+            audio.to(device),
+            sample_rate,
+            preprocess_kwargs.pop("resample_method", "polyphase"),
+            preprocess_kwargs.pop("hop_seconds", None),
+        )
+        if preprocess_kwargs:
+            raise TypeError(f"unexpected keyword arguments: {sorted(preprocess_kwargs)}")
         lead = frames.shape[:-1]
-        flat = frames.reshape(-1, frames.shape[-1])
-        step = flat.shape[0] if batch_size is None else batch_size
+        total = lead.numel()
+        step = total if batch_size is None else batch_size
         if step <= 0:
             raise ValueError(f"batch_size must be positive or None, got {batch_size}")
-        was_training = self.training
-        self.eval()
-        try:
-            embs = [
-                self.forward(flat[i : i + step])["embedding"]
-                for i in range(0, flat.shape[0], step)
-            ]
-        finally:
-            self.train(was_training)
+        with _eval_mode(self):
+            embs = []
+            for start in range(0, total, step):
+                idx = torch.arange(start, min(start + step, total), device=device)
+                batch = frames[torch.unravel_index(idx, lead)]       # (n, num_samples)
+                embs.append(self.forward(normalize_audio(batch, target_peak))["embedding"])
         return torch.cat(embs).reshape(*lead, -1)
 
 
