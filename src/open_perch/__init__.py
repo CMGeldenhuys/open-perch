@@ -32,6 +32,7 @@ from open_perch.config import (
 )
 from open_perch.frontend import MelSpectrogramFrontend
 from open_perch.model import PerchModel, PerchOutputs, PerchOutputsFull
+from open_perch.weights import PerchWeights, Weights
 
 try:
     __version__ = version("open-perch")
@@ -52,6 +53,8 @@ __all__ = [
     "PerchOutputs",
     "PerchOutputsFull",
     "load_perch",
+    "PerchWeights",
+    "Weights",
     "PERCH_TARGET_PEAK",
     "load_audio",
     "resample",
