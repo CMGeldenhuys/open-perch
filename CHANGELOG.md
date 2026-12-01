@@ -38,6 +38,10 @@ First PyPI release.
   (default 64), so memory stays bounded with overlapping hops (10 min of
   audio, 1 s hop, `batch_size=4`, v1 on CUDA: 1092 MB → 90 MB peak extra
   memory).
+- Typing and API docs: the package ships `py.typed`, the public API has
+  docstrings, `ResampleMethod` is exported, and `embed_audio` takes
+  `resample_method`, `hop_seconds` and `target_peak` as explicit keyword
+  parameters instead of `**kwargs`.
 - `scripts/compare_hoplite.py`: end-to-end parity against perch-hoplite's TF
   pipeline, starting from wav files.
 - Extras: `[audio]` (soundfile), `[scipy]` (reference resampler),
