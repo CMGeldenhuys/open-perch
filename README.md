@@ -210,17 +210,17 @@ SavedModel (requires the `[conversion]` extra):
 
 ```sh
 # Pull from the HuggingFace mirror (no auth) and convert v2.
-python scripts/convert_checkpoint.py --version v2 --source hf --out perch_v2.pt
+open-perch convert --version v2 --source hf --out perch_v2.pt
 
 # Or from Kaggle.  kagglehub works anonymously for public models on
 # kaggle.com; pass --source kaggle.  Same path is REQUIRED for v1 and
 # SurfPerch since no HF mirror exists.
-python scripts/convert_checkpoint.py --version v2        --source kaggle --out perch_v2.pt
-python scripts/convert_checkpoint.py --version v1        --source kaggle --out perch_v1.pt
-python scripts/convert_checkpoint.py --version surfperch --source kaggle --out surfperch.pt
+open-perch convert --version v2        --source kaggle --out perch_v2.pt
+open-perch convert --version v1        --source kaggle --out perch_v1.pt
+open-perch convert --version surfperch --source kaggle --out surfperch.pt
 
 # Or from a local unpacked SavedModel.
-python scripts/convert_checkpoint.py \
+open-perch convert \
     --version v1 --source local \
     --path /path/to/perch_v1_savedmodel --out perch_v1.pt
 ```
@@ -254,8 +254,9 @@ src/open_perch/
   model.py         # PerchModel = frontend + backbone (+ preprocess / embed_audio)
   audio.py         # Perch-faithful load / resample / frame / normalise
   checkpoints.py   # load_perch(...)
+  convert.py       # TF SavedModel -> PyTorch state_dict (`open-perch convert`)
+  cli.py           # the `open-perch` command
 scripts/
-  convert_checkpoint.py   # TF SavedModel -> PyTorch state_dict
   compare_outputs.py      # TF vs PT numerical similarity test (same input windows)
   compare_hoplite.py      # perch-hoplite vs open-perch end to end, from wav files
 docs/

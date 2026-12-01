@@ -38,6 +38,9 @@ dependencies = [
     "numpy>=1.24",
 ]
 
+[project.scripts]
+open-perch = "open_perch.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/CMGeldenhuys/open-perch"
 Repository = "https://github.com/CMGeldenhuys/open-perch"

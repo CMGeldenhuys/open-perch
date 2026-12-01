@@ -98,7 +98,7 @@ its `conv_general_dilated_patches('SAME')` framing lowers to a
 left-only pad convention that PT's symmetric `(K-S)/2` framing
 silently mismatched, destroying parity on broadband signals only.
 
-## What `convert_checkpoint.py` actually does
+## What the converter (`open_perch.convert`) actually does
 
 The chirp release notes warn that JAX-exported variable names are
 flattened and "uninformative", but for the v2 release this isn't actually

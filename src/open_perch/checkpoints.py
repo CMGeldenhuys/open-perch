@@ -1,7 +1,7 @@
 """Checkpoint loading helpers for the PyTorch port.
 
 The conversion from TF SavedModel -> PyTorch state_dict happens offline via
-``scripts/convert_checkpoint.py``.  This module just instantiates a
+``open-perch convert`` (:mod:`open_perch.convert`).  This module just instantiates a
 ``PerchModel`` and loads a previously-converted ``.pt`` state_dict.
 """
 
@@ -28,7 +28,7 @@ def load_perch(
     Args:
       version: "v1" / "v2" / "surfperch" or an explicit ``PerchConfig``.
       weights_path: Path to a ``.pt`` file written by
-        ``scripts/convert_checkpoint.py``.  If ``None``, the model is left
+        ``open-perch convert`` (:mod:`open_perch.convert`).  If ``None``, the model is left
         with random initialisation (useful for testing the architecture).
       map_location: passed through to ``torch.load``.
       strict: passed through to ``load_state_dict``.

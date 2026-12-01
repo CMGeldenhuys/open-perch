@@ -1,0 +1,51 @@
+"""The ``open-perch`` command line.
+
+Subcommands:
+
+* ``open-perch convert``: convert an official Perch SavedModel (v1, v2 or
+  SurfPerch) into a ``.pt`` file for :func:`open_perch.load_perch`.  Needs the
+  ``[conversion]`` extra (TensorFlow).
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from open_perch import __version__
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="open-perch",
+        description="Tools for open-perch, the PyTorch port of Perch v1 / v2 / SurfPerch.",
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"open-perch {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    from open_perch import convert
+
+    convert_parser = sub.add_parser(
+        "convert",
+        help="Convert an official Perch SavedModel to PyTorch weights (needs [conversion]).",
+        description=(
+            "Convert an official Perch SavedModel to a .pt file for "
+            "open_perch.load_perch(..., weights_path=...).  Needs the [conversion] extra: "
+            "pip install 'open-perch[conversion]'."
+        ),
+    )
+    convert.add_arguments(convert_parser)
+    convert_parser.set_defaults(run=convert.run)
+
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    try:
+        return args.run(args)
+    except (ImportError, ValueError, RuntimeError) as e:
+        print(f"open-perch {args.command}: error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

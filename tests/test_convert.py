@@ -1,0 +1,72 @@
+"""Converter and CLI tests that need neither TensorFlow nor real weights."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+import torch
+
+from open_perch import PerchModel, perch_config
+from open_perch.convert import ParsedVar, build_all_mappings, convert_state_dict
+
+
+def _to_tf_layout(layout: str, t: torch.Tensor) -> torch.Tensor:
+    """Inverse of ``apply_layout``: a PT tensor in the SavedModel's layout."""
+    if layout in ("conv", "depthwise"):
+        return t.permute(2, 3, 1, 0)        # (Cout, Cin, H, W) -> (H, W, Cin, Cout)
+    if layout == "se_dense":
+        return t[:, :, 0, 0].t()            # (Cout, Cin, 1, 1) -> (Cin, Cout)
+    return t
+
+
+@pytest.mark.parametrize("version", ["v1", "v2", "surfperch"])
+def test_convert_state_dict_round_trips_every_backbone_tensor(version: str) -> None:
+    """Every mapped TF variable lands, in the right layout, on its PT tensor,
+    and the result loads strictly into ``PerchModel``."""
+    torch.manual_seed(0)
+    reference = {k: torch.randn_like(v.float()) for k, v in PerchModel(version).state_dict().items()}
+    tf_vars = []
+    for (module, leaf), m in build_all_mappings(version).items():
+        value = _to_tf_layout(m.layout, reference[m.pt_key]).contiguous().numpy()
+        tf_vars.append(ParsedVar("params", module, leaf, tuple(value.shape), value))
+
+    state_dict, meta = convert_state_dict(perch_config(version), tf_vars)
+
+    assert meta["num_tf_vars_skipped"] == 0
+    for key, tensor in state_dict.items():
+        torch.testing.assert_close(tensor, reference[key], rtol=0, atol=0)
+    PerchModel(version).load_state_dict(state_dict, strict=True)
+
+
+def test_cli_help_works_without_tensorflow() -> None:
+    """``open-perch convert --help`` must work on a runtime-only install, and
+    importing the converter must not import TensorFlow."""
+    code = (
+        "import sys, open_perch.convert\n"
+        "assert 'tensorflow' not in sys.modules\n"
+        "from open_perch.cli import main\n"
+        "try:\n"
+        "    main(['convert', '--help'])\n"
+        "except SystemExit as e:\n"
+        "    assert e.code == 0, e.code\n"
+        "assert 'tensorflow' not in sys.modules\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
+    assert "--version {v1,v2,surfperch}" in out.stdout
+
+
+def test_module_entry_point_prints_version() -> None:
+    out = subprocess.run(
+        [sys.executable, "-m", "open_perch", "--version"],
+        check=True, capture_output=True, text=True,
+    )
+    assert out.stdout.startswith("open-perch ")
+
+
+def test_cli_reports_bad_source_cleanly(capsys: pytest.CaptureFixture[str]) -> None:
+    from open_perch.cli import main
+
+    assert main(["convert", "--version", "v1", "--source", "local", "--out", "x.pt"]) == 2
+    assert "requires path" in capsys.readouterr().err
