@@ -108,8 +108,8 @@ class PerchModel(nn.Module):
         cfg = version if isinstance(version, PerchConfig) else perch_config(version)
         self.cfg = cfg
 
-        self.frontend = MelSpectrogramFrontend(cfg.frontend)
-        self.backbone = EfficientNetBackbone(
+        self.frontend: MelSpectrogramFrontend = MelSpectrogramFrontend(cfg.frontend)
+        self.backbone: EfficientNetBackbone = EfficientNetBackbone(
             cfg, in_chans=1, drop_path_rate=drop_path_rate
         )
 

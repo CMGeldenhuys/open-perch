@@ -22,6 +22,7 @@ training.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 import timm
 import torch
@@ -93,14 +94,14 @@ class EfficientNetBackbone(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.in_chans = in_chans
-        self.drop_path_rate = (
+        self.drop_path_rate: float = (
             drop_path_rate if drop_path_rate is not None else cfg.drop_path_rate
         )
 
         # forward_features() returns the unpooled spatial map AFTER conv_head
         # + bn2 -- this is the 1536-channel (B3) / 1280-channel (B1) feature
         # map that Perch GAP-pools into the embedding.
-        self.encoder = timm.create_model(
+        self.encoder: nn.Module = timm.create_model(
             cfg.timm_model,
             pretrained=False,
             in_chans=in_chans,
@@ -139,7 +140,9 @@ class EfficientNetBackbone(nn.Module):
         self._stage_hooks: list[torch.utils.hooks.RemovableHandle] = []
         self._stages_enabled = False
 
-        self.feature_info = self.encoder.feature_info
+        self.feature_info: list[dict[str, Any]] = cast(
+            list[dict[str, Any]], self.encoder.feature_info
+        )
 
     @property
     def embedding_dim(self) -> int:

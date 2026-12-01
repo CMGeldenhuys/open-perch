@@ -181,7 +181,7 @@ class MelSpectrogramFrontend(nn.Module):
 
     def __init__(self, cfg: FrontendConfig | None = None):
         super().__init__()
-        self.cfg = cfg or FrontendConfig()
+        self.cfg: FrontendConfig = cfg or FrontendConfig()
 
         window = torch.hann_window(
             self.cfg.kernel_size, periodic=self.cfg.window_periodic
