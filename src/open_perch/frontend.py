@@ -161,11 +161,27 @@ def _apply_log(mel_energy: Tensor, cfg: LogScalingConfig) -> Tensor:
 
 
 class MelSpectrogramFrontend(nn.Module):
-    """Raw audio -> ``(B, 1, num_frames, n_mels)`` scaled mel spectrogram."""
+    """Raw audio -> ``(B, 1, num_frames, n_mels)`` scaled mel spectrogram.
+
+    Port of chirp's ``MelSpectrogram`` frontend, matched to the released
+    SavedModels.  Usually built for you by :class:`~open_perch.PerchModel`;
+    use it on its own to cache spectrograms.
+
+    Args:
+      cfg: frontend parameters; defaults to Perch v2's.  Use
+        ``perch_config(version).frontend`` for a released model.
+
+    Example::
+
+        from open_perch import MelSpectrogramFrontend, perch_config
+
+        frontend = MelSpectrogramFrontend(perch_config("v2").frontend)
+        mel = frontend(audio)          # (B, 1, 500, 128)
+    """
 
     def __init__(self, cfg: FrontendConfig | None = None):
         super().__init__()
-        self.cfg = cfg or FrontendConfig()
+        self.cfg: FrontendConfig = cfg or FrontendConfig()
 
         window = torch.hann_window(
             self.cfg.kernel_size, periodic=self.cfg.window_periodic
@@ -237,6 +253,7 @@ class MelSpectrogramFrontend(nn.Module):
         return mel.reshape(*lead_shape, *mel.shape[-3:])
 
     def extra_repr(self) -> str:
+        """Summarise the frontend parameters for ``repr(module)``."""
         c = self.cfg
         return (
             f"sr={c.sample_rate}, win={c.kernel_size}, hop={c.stride}, "

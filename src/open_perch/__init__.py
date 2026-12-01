@@ -1,8 +1,22 @@
 """Faithful PyTorch reimplementation of the Perch v1 / v2 / SurfPerch encoders.
 
+Quickstart::
+
+    from open_perch import load_audio, load_perch
+
+    model = load_perch("v2", weights="DEFAULT")     # downloads converted weights
+    audio = load_audio("recording.wav")             # needs the [audio] extra
+    emb = model.embed_audio(audio, 32_000)          # (n_windows, 1536)
+
+Main entry points: :func:`load_perch` / :class:`PerchWeights` (models and
+weights), :meth:`PerchModel.embed_audio` / :meth:`PerchModel.preprocess`
+(Perch-equivalent preprocessing), :meth:`PerchModel.forward` (raw 5 s windows
+at 32 kHz, for training) and :mod:`open_perch.audio`.
+
 Original Perch authors:
   v1: Hamer et al. 2023 (Sci Rep)
   v2: van Merrienboer et al. 2025 (arXiv:2508.04665)
+  SurfPerch: Williams et al. 2024 (arXiv:2404.16436)
 
 Source: https://github.com/google-research/perch (Apache-2.0).
 This package ports the encoder + mel-spec frontend so the model can be
@@ -15,6 +29,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 from open_perch.audio import (
     PERCH_TARGET_PEAK,
+    ResampleMethod,
     frame_audio,
     load_audio,
     normalize_audio,
@@ -56,6 +71,7 @@ __all__ = [
     "PerchWeights",
     "Weights",
     "PERCH_TARGET_PEAK",
+    "ResampleMethod",
     "load_audio",
     "resample",
     "frame_audio",

@@ -1,4 +1,4 @@
-"""Composite Perch model: mel-spec frontend + EfficientNet backbone."""
+"""Composite Perch model: mel-spectrogram frontend + EfficientNet encoder."""
 
 from __future__ import annotations
 
@@ -28,11 +28,28 @@ from open_perch.frontend import MelSpectrogramFrontend
 
 
 class PerchOutputs(TypedDict, total=True):
+    """What :meth:`PerchModel.forward` always returns.
+
+    Keys:
+      embedding: ``(B, D)`` encoder output, global-average pooled (Perch's
+        embedding; D = 1280 for v1 / SurfPerch, 1536 for v2).
+      spatial: ``(B, D, H, W)`` encoder output before pooling.
+    """
+
     embedding: Tensor    # (B, D) GAP-pooled encoder output
     spatial: Tensor      # (B, D, H, W) encoder output before GAP
 
 
 class PerchOutputsFull(PerchOutputs, total=False):
+    """:class:`PerchOutputs` plus the optional outputs of :meth:`PerchModel.forward`.
+
+    Keys:
+      stages: the 7 per-stage EfficientNet feature maps (only with
+        ``want_stages=True``).
+      spectrogram: ``(B, 1, T, F)`` frontend output, i.e. the scaled mel
+        spectrogram the encoder sees (only with ``want_spectrogram=True``).
+    """
+
     stages: list[Tensor]  # per-stage spatial maps (only if want_stages=True)
     spectrogram: Tensor   # (B, 1, T, F) log-mel (only if want_spectrogram=True)
 
@@ -64,7 +81,21 @@ class PerchModel(nn.Module):
     :meth:`embed_audio` for Perch-equivalent embeddings of real recordings.
 
     No classification head -- this module is intended for fine-tuning the
-    encoder inside an external training pipeline.
+    encoder inside an external training pipeline.  Build it with
+    :func:`open_perch.load_perch` to get pretrained weights.
+
+    Args:
+      version: ``"v1"``, ``"v2"``, ``"surfperch"`` or a :class:`PerchConfig`.
+      drop_path_rate: stochastic-depth rate for fine-tuning; defaults to the
+        version's training value.
+
+    Example::
+
+        from open_perch import load_audio, load_perch
+
+        model = load_perch("v2", weights="DEFAULT")
+        audio = load_audio("recording.wav")          # 32 kHz, first channel
+        emb = model.embed_audio(audio, 32_000)       # (n_windows, 1536)
     """
 
     def __init__(
@@ -77,13 +108,14 @@ class PerchModel(nn.Module):
         cfg = version if isinstance(version, PerchConfig) else perch_config(version)
         self.cfg = cfg
 
-        self.frontend = MelSpectrogramFrontend(cfg.frontend)
-        self.backbone = EfficientNetBackbone(
+        self.frontend: MelSpectrogramFrontend = MelSpectrogramFrontend(cfg.frontend)
+        self.backbone: EfficientNetBackbone = EfficientNetBackbone(
             cfg, in_chans=1, drop_path_rate=drop_path_rate
         )
 
     @property
     def embedding_dim(self) -> int:
+        """Size D of the embedding (1280 for v1 / SurfPerch, 1536 for v2)."""
         return self.backbone.embedding_dim
 
     def forward(
@@ -95,10 +127,18 @@ class PerchModel(nn.Module):
     ) -> PerchOutputsFull:
         """Run the frontend + encoder on raw 32 kHz windows.
 
-        ``audio`` is ``(B, num_samples)`` and is used as-is (no
-        normalisation), matching the SavedModel's ``serving_default``.  For
-        Perch-equivalent inputs from arbitrary audio see :meth:`preprocess`
-        and :meth:`embed_audio`.
+        ``audio`` is used as-is (no normalisation), matching the SavedModel's
+        ``serving_default``.  For Perch-equivalent inputs from arbitrary audio
+        see :meth:`preprocess` and :meth:`embed_audio`.
+
+        Args:
+          audio: ``(B, num_samples)`` mono float audio at 32 kHz
+            (``num_samples`` = 160 000, 5 s).
+          want_stages: also return the per-stage feature maps.
+          want_spectrogram: also return the frontend's spectrogram.
+
+        Returns:
+          A :class:`PerchOutputsFull` dict; ``out["embedding"]`` is ``(B, D)``.
         """
         spectrogram = self.frontend(audio)        # (B, 1, T, F)
         out: BackboneOutputs = self.backbone(spectrogram, want_stages=want_stages)
@@ -114,7 +154,11 @@ class PerchModel(nn.Module):
 
     @torch.no_grad()
     def embed(self, audio: Tensor) -> Tensor:
-        """Convenience: returns the (B, D) embedding only, eval-mode safe."""
+        """The ``(B, D)`` embedding of raw 32 kHz windows, in eval mode, no grad.
+
+        Same input as :meth:`forward`.  Every submodule's train/eval flag is
+        restored afterwards.
+        """
         with _eval_mode(self):
             return self.forward(audio)["embedding"]
 
@@ -177,30 +221,36 @@ class PerchModel(nn.Module):
         audio: Tensor,
         sample_rate: int,
         *,
+        resample_method: ResampleMethod = "polyphase",
+        hop_seconds: float | None = None,
+        target_peak: float | None = PERCH_TARGET_PEAK,
         batch_size: int | None = 64,
-        **preprocess_kwargs,
     ) -> Tensor:
         """Perch-equivalent embeddings of arbitrary mono audio.
 
         :meth:`preprocess` followed by :meth:`embed`, in eval mode and without
-        gradients.  ``audio`` is moved to the model's device first.  Windows go
-        through the encoder ``batch_size`` at a time (``None``: all at once).
+        gradients.  ``audio`` is moved to the model's device first.  Windows
+        are normalised and go through the encoder ``batch_size`` at a time,
+        so memory beyond the resampled recording stays bounded even with
+        overlapping hops.
 
-        Returns ``(..., n_windows, D)``.
+        Args:
+          audio: ``(samples,)`` or ``(B, samples)`` mono audio.
+          sample_rate: sample rate of ``audio`` in Hz.
+          resample_method: see :func:`open_perch.audio.resample`.
+          hop_seconds: hop between windows; defaults to the window length
+            (5 s), the hoplite preset.
+          target_peak: peak normalisation target; ``None`` disables it.
+          batch_size: windows per encoder call; ``None`` runs all at once.
+
+        Returns:
+          ``(n_windows, D)`` or ``(B, n_windows, D)`` embeddings.
         """
-        target_peak = preprocess_kwargs.pop("target_peak", PERCH_TARGET_PEAK)
         device = self.frontend.window.device
         # Unnormalised windows, usually a view: with overlapping hops a copy of
         # every window can be many times the recording, so windows are only
         # gathered, normalised and embedded one batch at a time.
-        frames = self._frames(
-            audio.to(device),
-            sample_rate,
-            preprocess_kwargs.pop("resample_method", "polyphase"),
-            preprocess_kwargs.pop("hop_seconds", None),
-        )
-        if preprocess_kwargs:
-            raise TypeError(f"unexpected keyword arguments: {sorted(preprocess_kwargs)}")
+        frames = self._frames(audio.to(device), sample_rate, resample_method, hop_seconds)
         lead = frames.shape[:-1]
         total = lead.numel()
         step = total if batch_size is None else batch_size

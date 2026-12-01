@@ -17,6 +17,14 @@ from open_perch import __version__
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the ``open-perch`` command line.
+
+    Args:
+      argv: arguments without the program name; defaults to ``sys.argv[1:]``.
+
+    Returns:
+      The process exit code: 0 on success, 2 if the subcommand failed.
+    """
     parser = argparse.ArgumentParser(
         prog="open-perch",
         description="Tools for open-perch, the PyTorch port of Perch v1 / v2 / SurfPerch.",
