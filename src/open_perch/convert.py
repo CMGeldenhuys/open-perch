@@ -117,14 +117,16 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
         # string: v1 was published under the model's own slug
         # (`bird-vocalization-classifier`) before the v2 release introduced
         # a separate `perch_v2` variation; surfperch lives at its own model.
+        # The trailing version is pinned (kagglehub otherwise downloads the
+        # latest) to the one the released weights came from (see NOTICE).
         if path is not None:
             slug = path
         elif version == "v2":
-            slug = "google/bird-vocalization-classifier/tensorFlow2/perch_v2"
+            slug = "google/bird-vocalization-classifier/tensorFlow2/perch_v2/2"
         elif version == "surfperch":
-            slug = "google/surfperch/tensorFlow2/1"
+            slug = "google/surfperch/tensorFlow2/1/1"
         else:
-            slug = "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier"
+            slug = "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier/8"
         return Path(kagglehub.model_download(slug))
 
     raise ValueError(f"Unknown source {source!r}; expected 'kaggle', 'hf' or 'local'")

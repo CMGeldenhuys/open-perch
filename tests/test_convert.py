@@ -70,3 +70,29 @@ def test_cli_reports_bad_source_cleanly(capsys: pytest.CaptureFixture[str]) -> N
 
     assert main(["convert", "--version", "v1", "--source", "local", "--out", "x.pt"]) == 2
     assert "requires path" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "version,handle",
+    [
+        ("v1", "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier/8"),
+        ("v2", "google/bird-vocalization-classifier/tensorFlow2/perch_v2/2"),
+        ("surfperch", "google/surfperch/tensorFlow2/1/1"),
+    ],
+)
+def test_kaggle_default_handles_pin_the_released_versions(
+    monkeypatch: pytest.MonkeyPatch, version: str, handle: str
+) -> None:
+    """Without a version, kagglehub downloads the latest one, which need not be
+    the version the released weights (NOTICE, ``PerchWeights.meta``) came from."""
+    import types
+
+    from open_perch.convert import resolve_source
+
+    seen: list[str] = []
+    fake = types.ModuleType("kagglehub")
+    fake.model_download = lambda h: seen.append(h) or "/fake/savedmodel"  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kagglehub", fake)
+
+    assert str(resolve_source("kaggle", None, version)) == "/fake/savedmodel"
+    assert seen == [handle]
