@@ -1,4 +1,4 @@
-"""Pretrained-weights registry and download.
+"""Pretrained-weights registry, download and torch.hub entry points.
 
 Downloads go through ``file://`` URLs, so nothing here touches the network
 unless ``OPEN_PERCH_NETWORK_TESTS=1`` (which checks the real release assets).
@@ -15,6 +15,8 @@ import pytest
 import torch
 
 from open_perch import PerchModel, PerchWeights, Weights, load_perch
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -83,6 +85,25 @@ def test_load_perch_rejects_weights_and_weights_path() -> None:
 def test_load_perch_rejects_version_mismatch(tmp_path: Path, hub_dir: Path) -> None:
     with pytest.raises(ValueError, match="v2 weights"):
         load_perch("v1", weights=_published(tmp_path, "v2"))
+
+
+@pytest.mark.parametrize("entry", ["perch_v1", "perch_v2", "surfperch"])
+def test_torch_hub_entry_points(entry: str) -> None:
+    model = torch.hub.load(str(REPO_ROOT), entry, source="local", weights=None)
+    assert isinstance(model, PerchModel)
+    assert model.cfg.version == entry.removeprefix("perch_")
+
+
+def test_hub_entry_points_document_themselves() -> None:
+    """``torch.hub.help`` shows the entry point's docstring."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("hubconf", REPO_ROOT / "hubconf.py")
+    hubconf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hubconf)
+    for entry in ("perch_v1", "perch_v2", "surfperch"):
+        doc = getattr(hubconf, entry).__doc__
+        assert "weights" in doc and "DEFAULT" in doc
 
 
 @pytest.mark.skipif(
