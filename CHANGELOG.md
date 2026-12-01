@@ -64,3 +64,18 @@ First PyPI release.
   `torch.inference_mode()`. A first `resample()` call under inference mode
   used to cache inference tensors, and later autograd calls on CPU failed
   with "Inference tensors cannot be saved for backward".
+- After one `forward(..., want_stages=True)` the backbone's stage hooks kept
+  capturing on every later forward, so training loops and `embed_audio`
+  accumulated seven feature maps (and their autograd graphs) per call. Stage
+  maps are now captured only during a `want_stages=True` forward.
+- `resample` and `embed_audio` accept an empty batch, and `embed_audio`
+  casts float64 input to float32 when the model is on MPS (which has no
+  float64).
+- `open-perch convert` pins the Kaggle model versions named in `NOTICE`
+  (v1 version 8, v2 version 2, SurfPerch version 1) instead of taking the
+  latest, and reports the real cause of a failed import or conversion
+  (`OPEN_PERCH_DEBUG=1` re-raises with the full traceback).
+- `hubconf.py` restores `sys.path` after importing, and warns if a different
+  copy of `open_perch` is already imported.
+- The package version comes from `v*` tags only, so the `weights-v1` release
+  tag is not read as version 1.

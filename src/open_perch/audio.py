@@ -205,6 +205,8 @@ def resample(
     lead, n = audio.shape[:-1], audio.shape[-1]
     if n == 0:  # as scipy: empty in, empty out
         return audio.new_zeros((*lead, 0))
+    if lead.numel() == 0:  # empty batch: as scipy, (*lead, ceil(n * up / down))
+        return audio.new_zeros((*lead, -(-n * up // down)))
     work = audio.reshape(-1, n).to(_compute_dtype(audio.device))
 
     if method == "polyphase":

@@ -139,6 +139,9 @@ class EfficientNetBackbone(nn.Module):
         self._stage_cache: list[Tensor] = []
         self._stage_hooks: list[torch.utils.hooks.RemovableHandle] = []
         self._stages_enabled = False
+        # The hooks stay registered between calls; they only record while
+        # this is set (inside a want_stages=True forward).
+        self._capturing_stages = False
 
         self.feature_info: list[dict[str, Any]] = cast(
             list[dict[str, Any]], self.encoder.feature_info
@@ -158,7 +161,8 @@ class EfficientNetBackbone(nn.Module):
         self._stages_enabled = True
 
     def _stage_hook(self, _module: nn.Module, _inp, output: Tensor) -> None:
-        self._stage_cache.append(output)
+        if self._capturing_stages:
+            self._stage_cache.append(output)
 
     def remove_stage_hooks(self) -> None:
         """Detach the per-stage forward hooks installed by ``want_stages=True``."""
@@ -186,9 +190,13 @@ class EfficientNetBackbone(nn.Module):
         if want_stages:
             self._enable_stage_hooks()
             self._stage_cache = []
-            spatial = self.encoder.forward_features(x)
-            stages = self._stage_cache
-            self._stage_cache = []
+            self._capturing_stages = True
+            try:
+                spatial = self.encoder.forward_features(x)
+                stages = self._stage_cache
+            finally:
+                self._capturing_stages = False
+                self._stage_cache = []
         else:
             spatial = self.encoder.forward_features(x)
             stages = []
