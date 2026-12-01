@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TypedDict
 
 import torch
@@ -33,6 +35,23 @@ class PerchOutputs(TypedDict, total=True):
 class PerchOutputsFull(PerchOutputs, total=False):
     stages: list[Tensor]  # per-stage spatial maps (only if want_stages=True)
     spectrogram: Tensor   # (B, 1, T, F) log-mel (only if want_spectrogram=True)
+
+
+@contextmanager
+def _eval_mode(module: nn.Module) -> Iterator[None]:
+    """Put ``module`` in eval mode, then restore every submodule's own flag.
+
+    ``module.train(flag)`` would set all submodules to ``flag``, undoing any
+    per-module choice the caller made (e.g. a BatchNorm frozen with
+    ``.eval()`` while fine-tuning).
+    """
+    flags = [(m, m.training) for m in module.modules()]
+    module.eval()
+    try:
+        yield
+    finally:
+        for m, flag in flags:
+            m.training = flag
 
 
 class PerchModel(nn.Module):
@@ -96,12 +115,8 @@ class PerchModel(nn.Module):
     @torch.no_grad()
     def embed(self, audio: Tensor) -> Tensor:
         """Convenience: returns the (B, D) embedding only, eval-mode safe."""
-        was_training = self.training
-        self.eval()
-        try:
+        with _eval_mode(self):
             return self.forward(audio)["embedding"]
-        finally:
-            self.train(was_training)
 
     def preprocess(
         self,
@@ -168,15 +183,11 @@ class PerchModel(nn.Module):
         step = flat.shape[0] if batch_size is None else batch_size
         if step <= 0:
             raise ValueError(f"batch_size must be positive or None, got {batch_size}")
-        was_training = self.training
-        self.eval()
-        try:
+        with _eval_mode(self):
             embs = [
                 self.forward(flat[i : i + step])["embedding"]
                 for i in range(0, flat.shape[0], step)
             ]
-        finally:
-            self.train(was_training)
         return torch.cat(embs).reshape(*lead, -1)
 
 

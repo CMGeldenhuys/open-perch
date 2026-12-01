@@ -160,6 +160,23 @@ def test_embed_audio_restores_training_mode() -> None:
     assert model.training
 
 
+@pytest.mark.parametrize("method", ["embed", "embed_audio"])
+def test_embed_restores_per_module_training_flags(method: str) -> None:
+    """A module the caller froze with ``.eval()`` (e.g. BatchNorm while
+    fine-tuning) must stay in eval after ``embed`` / ``embed_audio``."""
+    model = PerchModel("v1").train()
+    frozen = model.backbone.encoder.bn1
+    frozen.eval()
+    before = {name: m.training for name, m in model.named_modules()}
+    audio = torch.randn(1, model.cfg.frontend.num_samples)
+    if method == "embed":
+        model.embed(audio)
+    else:
+        model.embed_audio(audio, model.cfg.frontend.sample_rate)
+    assert {name: m.training for name, m in model.named_modules()} == before
+    assert not frozen.training
+
+
 def test_preprocess_does_not_import_optional_deps() -> None:
     """librosa is test-only; scipy/soundfile are optional extras.  The default
     path (import + preprocess) must not pull any of them in.  Runs in a
