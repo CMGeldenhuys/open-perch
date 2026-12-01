@@ -59,7 +59,7 @@ import torch
 from open_perch.config import PerchConfig, PerchVersion, perch_config
 from open_perch.model import PerchModel
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 _EXTRA_HINT = "pip install 'open-perch[conversion]'"
 
