@@ -66,6 +66,10 @@ def _compute_dtype(device: torch.device) -> torch.dtype:
 
 
 @lru_cache(maxsize=16)
+# The plan is cached across calls, so it must never be built from inference
+# tensors: a first call under ``torch.inference_mode()`` would otherwise break
+# every later autograd call on CPU, where ``.to()`` returns the cached tensor.
+@torch.inference_mode(False)
 def _polyphase_plan(up: int, down: int) -> tuple[int, int, tuple[tuple[int, Tensor], ...]]:
     """Polyphase decomposition of scipy's ``resample_poly`` filter.
 

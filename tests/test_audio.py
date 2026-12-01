@@ -331,3 +331,17 @@ def test_resample_empty_input(src: int) -> None:
     out = resample(torch.zeros(3, 0, dtype=torch.float64), src, TARGET_SR)
     assert out.shape == (3, 0)
     assert scipy_resample(np.zeros((3, 0)), src, TARGET_SR).shape == (3, 0)
+
+
+def test_polyphase_cache_built_in_inference_mode_supports_autograd() -> None:
+    # The polyphase filters are cached per (up, down).  If the first call for
+    # a ratio happens under torch.inference_mode(), the cached tensors must
+    # not be inference tensors, or later autograd calls on CPU would fail.
+    from open_perch.audio import _polyphase_plan
+
+    _polyphase_plan.cache_clear()
+    with torch.inference_mode():
+        resample(torch.randn(1000, dtype=torch.float64), 16_000, 32_000)
+    x = torch.randn(1000, dtype=torch.float64, requires_grad=True)
+    resample(x, 16_000, 32_000).sum().backward()
+    assert x.grad is not None and torch.isfinite(x.grad).all()
