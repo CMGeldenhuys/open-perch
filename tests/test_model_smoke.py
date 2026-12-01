@@ -235,3 +235,23 @@ def test_embed_audio_empty_batch(v1_model: PerchModel, batch_size: int | None) -
     emb = v1_model.embed_audio(audio, sr, batch_size=batch_size)
     assert emb.shape == (0, 2, v1_model.embedding_dim)
     assert emb.dtype == torch.float32
+
+
+@pytest.mark.parametrize(
+    "device,dtype,expected",
+    [
+        ("mps", torch.float64, torch.float32),   # MPS has no float64
+        ("mps", torch.float32, torch.float32),
+        ("mps", torch.float16, torch.float16),
+        ("cpu", torch.float64, torch.float64),   # CPU/CUDA keep float64 input
+        ("cuda", torch.float64, torch.float64),
+        ("cpu", torch.float32, torch.float32),
+    ],
+)
+def test_embed_audio_input_dtype(device: str, dtype: torch.dtype, expected: torch.dtype) -> None:
+    """``embed_audio`` moves audio to the model before resampling; on MPS a
+    float64 input must become float32 in that same ``.to()``.  A pure
+    decision, so it is testable without an MPS device."""
+    from open_perch.model import _input_dtype_on
+
+    assert _input_dtype_on(torch.device(device), dtype) == expected

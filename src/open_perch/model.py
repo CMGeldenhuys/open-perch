@@ -54,6 +54,14 @@ class PerchOutputsFull(PerchOutputs, total=False):
     spectrogram: Tensor   # (B, 1, T, F) log-mel (only if want_spectrogram=True)
 
 
+def _input_dtype_on(device: torch.device, dtype: torch.dtype) -> torch.dtype:
+    """The dtype to move ``dtype`` audio to ``device`` with: float32 for
+    float64 on MPS, which has no float64; otherwise unchanged."""
+    if device.type == "mps" and dtype == torch.float64:
+        return torch.float32
+    return dtype
+
+
 @contextmanager
 def _eval_mode(module: nn.Module) -> Iterator[None]:
     """Put ``module`` in eval mode, then restore every submodule's own flag.
@@ -250,7 +258,8 @@ class PerchModel(nn.Module):
         # Unnormalised windows, usually a view: with overlapping hops a copy of
         # every window can be many times the recording, so windows are only
         # gathered, normalised and embedded one batch at a time.
-        frames = self._frames(audio.to(device), sample_rate, resample_method, hop_seconds)
+        audio = audio.to(device=device, dtype=_input_dtype_on(device, audio.dtype))
+        frames = self._frames(audio, sample_rate, resample_method, hop_seconds)
         lead = frames.shape[:-1]
         total = lead.numel()
         if batch_size is not None and batch_size <= 0:
