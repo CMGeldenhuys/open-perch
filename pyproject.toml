@@ -5,7 +5,7 @@ description = "Unofficial PyTorch reimplementation of Google's Perch v1/v2 and S
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-authors = [{ name = "CM Geldenhuys", email = "cmgeldenhuys@sun.ac.za" }]
+authors = [{ name = "Christiaan M. Geldenhuys", email = "cmgeldenhuys@sun.ac.za" }]
 keywords = [
     "bioacoustics",
     "birdsong",
