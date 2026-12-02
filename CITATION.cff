@@ -1,9 +1,10 @@
 cff-version: 1.2.0
 message: >-
   If you use open-perch, please cite the original Perch / SurfPerch paper for
-  the model you use (see the README's Citation section). If you would also like
-  to acknowledge this port, please cite it as below, with the version you used.
-title: "open-perch: an unofficial PyTorch port of the Perch and SurfPerch bioacoustic encoders"
+  the model you use (listed in the README's Attribution section). If you would
+  also like to acknowledge this project, please cite it as below, with the
+  version you used.
+title: "open-perch: a faithful PyTorch reimplementation of the Perch and SurfPerch bioacoustic encoders"
 type: software
 authors:
   - family-names: Geldenhuys
@@ -12,55 +13,7 @@ license: Apache-2.0
 repository-code: "https://github.com/CMGeldenhuys/open-perch"
 version: 0.1.0
 abstract: >-
-  An independent, unofficial PyTorch reimplementation of the encoders of
-  Google's Perch v1, Perch v2 and SurfPerch bioacoustic models, with converted
+  A faithful PyTorch reimplementation of the encoders of Google's Perch v1,
+  Perch v2 and SurfPerch bioacoustic models, with converted
   weights and Perch-equivalent audio preprocessing. Not affiliated with or
   endorsed by Google.
-references:
-  - type: article
-    title: Global birdsong embeddings enable superior transfer learning for bioacoustic classification
-    authors:
-      - {family-names: Ghani, given-names: Burooj}
-      - {family-names: Denton, given-names: Tom}
-      - {family-names: Kahl, given-names: Stefan}
-      - {family-names: Klinck, given-names: Holger}
-    journal: Scientific Reports
-    volume: 13
-    start: 22876
-    year: 2023
-    doi: 10.1038/s41598-023-49989-z
-  - type: article
-    title: "Perch 2.0: The Bittern Lesson for Bioacoustics"
-    authors:
-      - {family-names: van Merriënboer, given-names: Bart}
-      - {family-names: Dumoulin, given-names: Vincent}
-      - {family-names: Hamer, given-names: Jenny}
-      - {family-names: Harrell, given-names: Lauren}
-      - {family-names: Burns, given-names: Andrea}
-      - {family-names: Denton, given-names: Tom}
-    year: 2025
-    doi: 10.48550/arXiv.2508.04665
-  - type: article
-    title: Using tropical reef, bird and unrelated sounds for superior transfer learning in marine bioacoustics
-    authors:
-      - {family-names: Williams, given-names: Ben}
-      - {family-names: van Merriënboer, given-names: Bart}
-      - {family-names: Dumoulin, given-names: Vincent}
-      - {family-names: Hamer, given-names: Jenny}
-      - {family-names: Fleishman, given-names: Abram B.}
-      - {family-names: McKown, given-names: Matthew}
-      - {family-names: Munger, given-names: Jill}
-      - {family-names: Rice, given-names: Aaron N.}
-      - {family-names: Lillis, given-names: Ashlee}
-      - {family-names: White, given-names: Clemency}
-      - {family-names: Hobbs, given-names: Catherine}
-      - {family-names: Razak, given-names: Tries}
-      - {family-names: Curnick, given-names: David}
-      - {family-names: Jones, given-names: Kate E.}
-      - {family-names: Denton, given-names: Tom}
-    journal: "Philosophical Transactions of the Royal Society B: Biological Sciences"
-    volume: 380
-    issue: 1928
-    start: 20240280
-    year: 2025
-    doi: 10.1098/rstb.2024.0280
