@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TypedDict
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 
@@ -66,16 +67,33 @@ def _input_dtype_on(device: torch.device, dtype: torch.dtype) -> torch.dtype:
 _MAX_CHANNELS = 8
 
 
-def _audio_input(audio: Tensor) -> Tensor:
+def _audio_input(audio: Tensor | np.ndarray) -> Tensor:
     """Check audio entering :meth:`PerchModel.preprocess` or
     :meth:`PerchModel.embed_audio` and return it as a tensor.
 
+    A NumPy array becomes a tensor with ``torch.as_tensor``, keeping its dtype
+    and, where it can, sharing its memory (the audio is never modified in
+    place).  Lists and other sequences are rejected rather than converted:
+    ``torch.as_tensor`` would silently pick a dtype for them (int64 for a list
+    of ints).
+
     Raises:
+      TypeError: ``audio`` is neither a ``torch.Tensor`` nor a
+        ``numpy.ndarray``.
       ValueError: ``audio`` looks like ``(samples, channels)`` audio, the
         layout ``soundfile.read`` returns: its last dimension is at most
         ``_MAX_CHANNELS`` and smaller than the one before it.  Read as
         ``(B, samples)`` it would be many clips of a few samples each.
     """
+    if isinstance(audio, np.ndarray):
+        if any(stride < 0 for stride in audio.strides):  # e.g. x[::-1]; torch needs >= 0
+            audio = np.ascontiguousarray(audio)
+        audio = torch.as_tensor(audio)
+    elif not isinstance(audio, Tensor):
+        raise TypeError(
+            f"audio must be a torch.Tensor or a numpy.ndarray, got {type(audio).__name__}; "
+            "convert it first, e.g. torch.as_tensor(audio, dtype=torch.float32)"
+        )
     if audio.ndim >= 2 and audio.shape[-1] <= _MAX_CHANNELS and audio.shape[-1] < audio.shape[-2]:
         raise ValueError(
             f"audio of shape {tuple(audio.shape)} looks like (samples, channels) "
@@ -196,7 +214,7 @@ class PerchModel(nn.Module):
 
     def preprocess(
         self,
-        audio: Tensor,
+        audio: Tensor | np.ndarray,
         sample_rate: int,
         *,
         resample_method: ResampleMethod = "polyphase",
@@ -213,9 +231,11 @@ class PerchModel(nn.Module):
         to ``target_peak``.
 
         Args:
-          audio: ``(samples,)`` or ``(B, samples)`` mono audio.  Not
-            ``(samples, channels)``, the layout ``soundfile.read`` returns:
-            take one channel first, e.g. ``audio[:, 0]``.
+          audio: ``(samples,)`` or ``(B, samples)`` mono audio, a
+            ``torch.Tensor`` or a ``numpy.ndarray`` (converted with
+            ``torch.as_tensor``, keeping its dtype; lists are not accepted).
+            Not ``(samples, channels)``, the layout ``soundfile.read``
+            returns: take one channel first, e.g. ``audio[:, 0]``.
           sample_rate: sample rate of ``audio`` in Hz.
           resample_method: see :func:`open_perch.audio.resample`.
           hop_seconds: hop between windows; defaults to the window length
@@ -223,9 +243,11 @@ class PerchModel(nn.Module):
           target_peak: peak normalisation target; ``None`` disables it.
 
         Returns:
-          ``(..., n_windows, num_samples)`` on ``audio``'s device.
+          ``(..., n_windows, num_samples)`` on ``audio``'s device (the CPU for
+          an ndarray), as a tensor.
 
         Raises:
+          TypeError: ``audio`` is neither a tensor nor an ndarray.
           ValueError: ``audio`` is not 1-D or 2-D, or looks like
             ``(samples, channels)`` (a last dimension of at most 8 that is
             smaller than the one before it).
@@ -258,7 +280,7 @@ class PerchModel(nn.Module):
     @torch.no_grad()
     def embed_audio(
         self,
-        audio: Tensor,
+        audio: Tensor | np.ndarray,
         sample_rate: int,
         *,
         resample_method: ResampleMethod = "polyphase",
@@ -275,9 +297,11 @@ class PerchModel(nn.Module):
         overlapping hops.
 
         Args:
-          audio: ``(samples,)`` or ``(B, samples)`` mono audio.  Not
-            ``(samples, channels)``, the layout ``soundfile.read`` returns:
-            take one channel first, e.g. ``audio[:, 0]``.
+          audio: ``(samples,)`` or ``(B, samples)`` mono audio, a
+            ``torch.Tensor`` or a ``numpy.ndarray`` (converted with
+            ``torch.as_tensor``, keeping its dtype; lists are not accepted).
+            Not ``(samples, channels)``, the layout ``soundfile.read``
+            returns: take one channel first, e.g. ``audio[:, 0]``.
           sample_rate: sample rate of ``audio`` in Hz.
           resample_method: see :func:`open_perch.audio.resample`.
           hop_seconds: hop between windows; defaults to the window length
@@ -289,6 +313,7 @@ class PerchModel(nn.Module):
           ``(n_windows, D)`` or ``(B, n_windows, D)`` embeddings.
 
         Raises:
+          TypeError: ``audio`` is neither a tensor nor an ndarray.
           ValueError: ``audio`` is not 1-D or 2-D, or looks like
             ``(samples, channels)`` (see :meth:`preprocess`), or
             ``batch_size`` is not positive.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 import torch
 
@@ -113,6 +114,50 @@ def test_short_batch_of_clips_is_not_mistaken_for_channels(v1_model: PerchModel)
     batch = torch.randn(2, 16_000)
     assert v1_model.preprocess(batch, 16_000).shape == (2, 1, v1_model.cfg.frontend.num_samples)
     assert v1_model.embed_audio(batch, 16_000).shape == (2, 1, v1_model.embedding_dim)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_numpy_audio_matches_the_equivalent_tensor(
+    v1_model: PerchModel, dtype: type[np.floating]
+) -> None:
+    """NumPy input, e.g. ``soundfile.read(...)[:, 0]``: a non-contiguous view."""
+    stereo = np.random.default_rng(0).standard_normal((int(6.5 * 16_000), 2)).astype(dtype)
+    audio = stereo[:, 0]
+    before = audio.copy()
+    tensor = torch.from_numpy(audio.copy())
+
+    frames = v1_model.preprocess(audio, 16_000)
+    assert isinstance(frames, torch.Tensor)
+    assert frames.dtype == tensor.dtype                          # dtype is kept
+    torch.testing.assert_close(frames, v1_model.preprocess(tensor, 16_000), rtol=0, atol=0)
+    torch.testing.assert_close(
+        v1_model.embed_audio(audio, 16_000), v1_model.embed_audio(tensor, 16_000), rtol=0, atol=0
+    )
+    # torch.as_tensor shares memory with the array; the caller's audio is untouched.
+    v1_model.preprocess(audio, 32_000)
+    v1_model.embed_audio(audio, 32_000)
+    np.testing.assert_array_equal(audio, before)
+    # Negative strides, which torch.as_tensor cannot take directly.
+    torch.testing.assert_close(
+        v1_model.preprocess(audio[::-1], 16_000),
+        v1_model.preprocess(tensor.flip(0), 16_000),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("method", ["preprocess", "embed_audio"])
+@pytest.mark.parametrize("audio", [[0.0] * 16_000, 0.5, "recording.wav"], ids=["list", "float", "str"])
+def test_audio_that_is_neither_tensor_nor_ndarray_is_rejected(
+    v1_model: PerchModel, method: str, audio: object
+) -> None:
+    with pytest.raises(TypeError, match="torch.Tensor or a numpy.ndarray"):
+        getattr(v1_model, method)(audio, 16_000)
+
+
+def test_numpy_samples_channels_layout_is_rejected(v1_model: PerchModel) -> None:
+    with pytest.raises(ValueError, match=r"\(samples, channels\)"):
+        v1_model.embed_audio(np.zeros((16_000, 2)), 16_000)
 
 
 # NOTE: a randomly initialised backbone maps every input to a near-constant
