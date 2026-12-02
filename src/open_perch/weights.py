@@ -15,7 +15,7 @@ Example::
     from open_perch import load_perch, PerchWeights
 
     model = load_perch("v2", weights="DEFAULT")          # = PerchWeights.V2
-    model = load_perch("v1", weights=PerchWeights.V1)
+    model = load_perch(weights=PerchWeights.V1)          # version from the weights
 """
 
 from __future__ import annotations
@@ -76,7 +76,9 @@ class PerchWeights(Enum):
     """Converted weights for each Perch version.
 
     Pass a member, its name (``"V2"``) or ``"DEFAULT"`` (the member for the
-    requested version) as ``load_perch(version, weights=...)``.
+    requested version) as ``weights=`` to :func:`~open_perch.load_perch` or a
+    builder such as :func:`~open_perch.hub.perch_v2`.  ``load_perch`` also
+    takes a local ``.pt`` path there.
     """
 
     V1 = Weights(

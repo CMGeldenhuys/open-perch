@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from open_perch import PerchModel, PerchWeights, Weights, load_perch
+from open_perch import PerchModel, PerchWeights, Weights, load_perch, perch_config
+from open_perch.hub import perch_v1, perch_v2
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -77,14 +78,91 @@ def test_weights_hash_mismatch_is_rejected(tmp_path: Path, hub_dir: Path) -> Non
         load_perch("v1", weights=_published(tmp_path, "v1", corrupt_hash=True))
 
 
-def test_load_perch_rejects_weights_and_weights_path() -> None:
-    with pytest.raises(ValueError, match="not both"):
-        load_perch("v1", "x.pt", weights="DEFAULT")
-
-
 def test_load_perch_rejects_version_mismatch(tmp_path: Path, hub_dir: Path) -> None:
     with pytest.raises(ValueError, match="v2 weights"):
         load_perch("v1", weights=_published(tmp_path, "v2"))
+
+
+def test_load_perch_takes_the_version_from_published_weights(
+    tmp_path: Path, hub_dir: Path
+) -> None:
+    model = load_perch(weights=_published(tmp_path, "surfperch"))
+    assert model.cfg.version == "surfperch"
+
+
+def _checkpoint(tmp_path: Path, version: str, *, meta: bool = True) -> tuple[Path, dict]:
+    """Save random ``version`` weights as ``open-perch convert`` does (or as a
+    bare state_dict) and return the file and the state_dict."""
+    state_dict = PerchModel(version).state_dict()
+    path = tmp_path / f"local_{version}.pt"
+    payload = {"state_dict": state_dict, "meta": {"version": version}} if meta else state_dict
+    torch.save(payload, path)
+    return path, state_dict
+
+
+def _assert_weights_equal(model: PerchModel, state_dict: dict) -> None:
+    for k, v in state_dict.items():
+        torch.testing.assert_close(model.state_dict()[k], v, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("as_type", [str, Path], ids=["str", "Path"])
+def test_load_perch_reads_the_version_from_a_local_file(tmp_path: Path, as_type: type) -> None:
+    # SurfPerch has v1's architecture, so only the file's meta can tell them apart.
+    path, state_dict = _checkpoint(tmp_path, "surfperch")
+    model = load_perch(weights=as_type(path))
+    assert model.cfg.version == "surfperch"
+    _assert_weights_equal(model, state_dict)
+
+
+def test_load_perch_accepts_a_matching_version_or_config(tmp_path: Path) -> None:
+    path, state_dict = _checkpoint(tmp_path, "surfperch")
+    assert load_perch("surfperch", weights=path).cfg.version == "surfperch"
+    cfg = perch_config("surfperch")
+    model = load_perch(cfg, weights=path)
+    assert model.cfg is cfg
+    _assert_weights_equal(model, state_dict)
+
+
+def test_load_perch_rejects_a_file_of_another_version(tmp_path: Path) -> None:
+    path, _ = _checkpoint(tmp_path, "surfperch")
+    with pytest.raises(ValueError, match="Cannot load surfperch weights into a v1 model"):
+        load_perch("v1", weights=path)
+    with pytest.raises(ValueError, match="Cannot load surfperch weights into a v1 model"):
+        load_perch(perch_config("v1"), weights=path)
+
+
+def test_builder_rejects_a_file_of_another_version(tmp_path: Path) -> None:
+    path, _ = _checkpoint(tmp_path, "v2")
+    with pytest.raises(ValueError, match="Cannot load v2 weights into a v1 model"):
+        perch_v1(weights=path)
+    assert perch_v2(weights=path).cfg.version == "v2"
+
+
+def test_load_perch_bare_state_dict_needs_a_version(tmp_path: Path) -> None:
+    path, state_dict = _checkpoint(tmp_path, "v1", meta=False)
+    with pytest.raises(ValueError, match="pass the version"):
+        load_perch(weights=path)
+    model = load_perch("v1", weights=path)
+    assert model.cfg.version == "v1"
+    _assert_weights_equal(model, state_dict)
+
+
+def test_load_perch_missing_file_lists_the_registry_names(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="'DEFAULT', 'V1', 'V2', 'SURFPERCH'"):
+        load_perch(weights=str(tmp_path / "nope.pt"))
+    with pytest.raises(FileNotFoundError, match="DEFAULT"):
+        load_perch("v2", weights="DEFAUL")
+
+
+def test_load_perch_default_needs_a_version() -> None:
+    with pytest.raises(ValueError, match=re.escape('load_perch("v2", weights="DEFAULT")')):
+        load_perch(weights="DEFAULT")
+
+
+def test_load_perch_random_init_needs_a_version() -> None:
+    with pytest.raises(ValueError, match="version"):
+        load_perch()
+    assert load_perch("v1").cfg.version == "v1"
 
 
 @pytest.mark.parametrize("entry", ["perch_v1", "perch_v2", "surfperch"])
@@ -148,5 +226,5 @@ def test_hubconf_warns_when_another_open_perch_is_imported(
 )
 @pytest.mark.parametrize("weights", list(PerchWeights), ids=lambda w: w.name)
 def test_released_weights_download_and_load(weights: PerchWeights) -> None:
-    model = load_perch(weights.value.version, weights=weights)
+    model = load_perch(weights=weights)
     assert model.embed(torch.zeros(1, model.cfg.frontend.num_samples)).isfinite().all()
