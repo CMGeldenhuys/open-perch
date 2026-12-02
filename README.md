@@ -35,8 +35,8 @@ pip install "open-perch[audio]"
 ```
 
 The base package (`pip install open-perch`) needs only `torch`, `torchaudio`,
-`timm` and `numpy`; that is all training and inference need. The extras are
-optional:
+`timm` and `numpy` (plus `torchvision`, which `timm` depends on); that is all
+training and inference need. The extras are optional:
 
 | Extra          | Adds                                    | Needed for                                                                                   |
 |----------------|-----------------------------------------|----------------------------------------------------------------------------------------------|
@@ -46,6 +46,20 @@ optional:
 
 **TensorFlow is not a runtime dependency.** It is only used by the converter
 and the parity scripts, and only installed with `[conversion]`.
+
+**CPU-only install.** On Linux, `pip install "open-perch[audio]"` pulls the
+CUDA builds of torch from PyPI, which take several GB. For a CPU-only
+install, get torch, torchaudio and torchvision from PyTorch's CPU index
+first, then install open-perch:
+
+```sh
+pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install "open-perch[audio]"
+```
+
+torchvision must come from the same index as torch: `timm` depends on it,
+and a PyPI torchvision built for a different torch fails with
+`operator torchvision::nms does not exist`.
 
 `uv pip install ...` works in place of `pip install` if you use
 [uv](https://docs.astral.sh/uv/). For development, clone the repository and run
@@ -60,6 +74,8 @@ from open_perch import load_audio, perch_v2
 
 model = perch_v2(weights="DEFAULT")       # downloads the converted weights once
 audio = load_audio("recording.wav")       # (samples,) float32 at 32 kHz, first channel
+# 32_000 because load_audio already resampled to 32 kHz. If you load audio
+# yourself, pass its native sample rate; embed_audio resamples it.
 emb = model.embed_audio(audio, 32_000)    # (n_windows, 1536), one per 5 s window
 ```
 
@@ -81,19 +97,50 @@ from open_perch import load_perch
 model = load_perch(weights="perch_v2.pt")   # the version is read from the file
 ```
 
+To use your own loader, pass a mono NumPy array or tensor and its sample rate.
+`soundfile.read` returns `(samples, channels)`, so take one channel (Perch
+uses the first):
+
+```python
+import soundfile
+
+x, sr = soundfile.read("recording.wav", always_2d=True)   # (samples, channels)
+emb = model.embed_audio(x[:, 0], sr)
+```
+
+**GPU.** `map_location` only decides where the weights are loaded; it does
+not move the model. Move the model yourself:
+
+```python
+model = perch_v2(weights="DEFAULT").to("cuda")
+emb = model.embed_audio(audio, 32_000)    # input is moved to the model's device
+```
+
+`embed_audio` moves its input to the model's device; `model(audio)` and
+`model.embed(audio)` expect it there already.
+
 The builders and `load_perch` return the model in training mode, like any
 freshly built `nn.Module`. `embed_audio` (and `embed`) switch to eval mode and disable
 gradients for the call, then restore the previous mode; call `model.eval()`
 before calling `model(audio)` directly for inference.
 
 **torch.hub.** Without installing the package (torch.hub needs `torch`,
-`torchaudio`, `timm` and `numpy`):
+`torchaudio`, `timm`, with the `torchvision` it depends on, and `numpy`):
 
 ```python
 import torch
 
-model = torch.hub.load("CMGeldenhuys/open-perch", "perch_v2", weights="DEFAULT")
+model = torch.hub.load(
+    "CMGeldenhuys/open-perch", "perch_v2", weights="DEFAULT", trust_repo=True
+)
 ```
+
+`trust_repo=True` skips torch.hub's `(y/N)` prompt for an untrusted
+repository, which otherwise fails with `EOFError` in scripts and CI. torch.hub
+loads the repository's `master` branch by default; to pin a release tag, use
+e.g. `"CMGeldenhuys/open-perch:v0.1.0"`. If `open_perch` is already imported
+in the same Python process (for example a pip-installed copy), torch.hub uses
+that copy, not the one it downloaded, and warns.
 
 The entry points are the builders `perch_v1`, `perch_v2` and `surfperch`;
 their `weights` argument takes the same values as in the package.
@@ -138,8 +185,11 @@ Both methods take `resample_method`, `hop_seconds` (default: 5 s, no overlap)
 and `target_peak` (default 0.25; `None` disables normalisation) as keywords.
 `embed_audio` also takes `batch_size` (default 64): windows are normalised and
 embedded that many at a time, so memory stays bounded even with overlapping
-hops. Input must be mono, `(samples,)` or `(B, samples)`; a
-`(channels, samples)` tensor would be treated as a batch of clips.
+hops. Input must be mono, `(samples,)` or `(B, samples)`, as a tensor or a
+NumPy array (converted with its dtype kept; lists are rejected). A
+`(channels, samples)` array would be treated as a batch of clips. A
+`(samples, channels)` array, the layout `soundfile.read` returns, raises a
+`ValueError`: take one channel with `audio[:, 0]`.
 
 `resample_method` selects the resampler:
 
@@ -219,14 +269,17 @@ through `load_perch(version, ...)`. All three take the same input,
 
 `weights=` accepts `"DEFAULT"` (the weights for the requested version), a
 `PerchWeights` member or its name (`"V2"`), or the path of a `.pt` file
-written by `open-perch convert`. Each member's `.meta` records the Kaggle
+written by `open-perch convert`. Registry names ignore case (`"default"`,
+`"v2"`); a string that matches one always means the registry, so pass
+`Path("v2")` for a file of that name. Each member's `.meta` records the Kaggle
 model it was converted from. `load_perch` takes the version from the weights,
 so `load_perch(weights=PerchWeights.V2)` and `load_perch(weights="perch_v2.pt")`
-need no version; if you pass one as well, it must match. v1 and SurfPerch
-share an architecture, so the version of a local file comes from the metadata
-`open-perch convert` stores in it (`meta["version"]`), not from the tensors;
-a bare state_dict without that metadata needs the version:
-`load_perch("v1", weights="state_dict.pt")`.
+need no version; if you pass one as well, it must match. The version of a
+local file comes from the metadata `open-perch convert` stores in it
+(`meta["version"]`). For a bare state_dict without that metadata, v2 is
+inferred from the tensor shapes, but v1 and SurfPerch share an architecture,
+so they need the version: `load_perch("v1", weights="state_dict.pt")` or
+`load_perch("surfperch", weights="state_dict.pt")`.
 
 Frontend STFT parameters are shared across all three versions (32 kHz, 5 s
 windows, win=640, hop=320, n_fft=1024). The `FrontendConfig` carries a typed

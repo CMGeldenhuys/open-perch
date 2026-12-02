@@ -3,21 +3,23 @@
 ``weights=`` takes either published weights (``"DEFAULT"`` or a
 :class:`~open_perch.PerchWeights` member, see :mod:`open_perch.weights`) or a
 local ``.pt`` file written by ``open-perch convert`` (:mod:`open_perch.convert`),
-whose metadata names the Perch version.
+whose metadata names the Perch version.  For a bare state_dict without that
+metadata the version is inferred from the tensor shapes where they are
+unambiguous (v2); v1 and SurfPerch share one architecture and need it passed.
 """
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import torch
 from torch import Tensor
 
 from open_perch.config import PerchConfig, PerchVersion, perch_config
 from open_perch.model import PerchModel
-from open_perch.weights import PerchWeights, Weights
+from open_perch.weights import PerchWeights, Weights, _registry_name
 
 _REGISTRY_NAMES = ", ".join(repr(name) for name in ("DEFAULT", *PerchWeights.__members__))
 
@@ -25,18 +27,22 @@ _REGISTRY_NAMES = ", ".join(repr(name) for name in ("DEFAULT", *PerchWeights.__m
 def _resolve_weights(
     weights: PerchWeights | Weights | str | os.PathLike[str], version: PerchVersion | None
 ) -> PerchWeights | Weights | Path:
-    """Map ``weights`` to published weights or to an existing local file."""
+    """Map ``weights`` to published weights or to an existing local file.
+
+    A ``str`` that matches a registry name, ignoring case, always means the
+    registry; only a non-matching ``str`` or an ``os.PathLike`` is a path."""
     if isinstance(weights, (PerchWeights, Weights)):
         return weights
-    if isinstance(weights, str) and weights == "DEFAULT":
+    name = _registry_name(weights) if isinstance(weights, str) else None
+    if name == "DEFAULT":
         if version is None:
             raise ValueError(
-                'weights="DEFAULT" needs a version: use load_perch("v2", weights="DEFAULT") '
-                'or perch_v2(weights="DEFAULT")'
+                f"weights={weights!r} needs a version: use "
+                'load_perch("v2", weights="DEFAULT") or perch_v2(weights="DEFAULT")'
             )
         return PerchWeights.default(version)
-    if isinstance(weights, str) and weights in PerchWeights.__members__:
-        return PerchWeights[weights]
+    if name is not None:
+        return PerchWeights[name]
     path = Path(weights)
     if not path.is_file():
         raise FileNotFoundError(
@@ -56,6 +62,40 @@ def _read_checkpoint(
         meta = payload.get("meta") or {}
         return payload["state_dict"], meta.get("version")
     return payload, None
+
+
+# The encoder's last conv: its output width is the embedding size, which
+# tells the backbones apart (EfficientNet-B1: 1280, B3: 1536).
+_WIDTH_KEY = "backbone.encoder.conv_head.weight"
+
+
+def _versions_of_shape(state_dict: dict[str, Tensor]) -> tuple[PerchVersion, ...]:
+    """The versions whose architecture has the embedding width of
+    ``state_dict``: one for v2, both v1 and SurfPerch for a B1 state_dict,
+    none if the width is missing or unknown."""
+    weight = state_dict.get(_WIDTH_KEY)
+    if not isinstance(weight, Tensor) or weight.ndim == 0:
+        return ()
+    return tuple(
+        v for v in get_args(PerchVersion) if perch_config(v).embedding_dim == weight.shape[0]
+    )
+
+
+def _unknown_version_message(path: Path, candidates: tuple[PerchVersion, ...]) -> str:
+    """Why the version of the bare state_dict at ``path`` cannot be inferred,
+    and how to pass it."""
+    calls = " or ".join(f'load_perch("{v}", weights={str(path)!r})' for v in candidates)
+    if len(candidates) > 1:
+        return (
+            f"{str(path)!r} does not record its Perch version (a bare state_dict), and "
+            f"its tensors fit {' and '.join(candidates)}, which share one architecture; "
+            f"pass the version: {calls}"
+        )
+    return (
+        f"{str(path)!r} does not record its Perch version (a bare state_dict), and its "
+        "tensors do not match the shape of any Perch version; pass the version, e.g. "
+        f'load_perch("v1", weights={str(path)!r})'
+    )
 
 
 def _check_version(found: PerchVersion | None, wanted: PerchVersion | None) -> PerchVersion:
@@ -94,11 +134,22 @@ def load_perch(
           download those weights;
         * any other ``str`` or an ``os.PathLike``: a local ``.pt`` file
           written by ``open-perch convert``.  The version is read from its
-          metadata; a bare state_dict has none, so pass ``version``.
+          metadata.  A bare state_dict has none: v2 is inferred from its
+          tensor shapes, but v1 and SurfPerch share one architecture, so
+          for those pass ``version``.
+
+        Registry names (``"DEFAULT"``, ``"V1"``, ``"V2"``, ``"SURFPERCH"``)
+        ignore case, so ``"default"`` and ``"v2"`` work.  A string that
+        matches one, ignoring case, always means the registry, even if a
+        file of that name exists; pass ``Path("v2")`` to load such a file.
 
         Downloads are cached by ``torch.hub``.
       progress: show a progress bar while downloading.
-      map_location: device to load the tensors onto (``torch.load``).
+      map_location: device to load the checkpoint's tensors onto
+        (``torch.load``).  It does not move the model, which is built on the
+        CPU: call ``.to("cuda")`` on the result.
+        :meth:`~open_perch.PerchModel.embed_audio` moves its input to the
+        model's device.
       strict: passed through to ``load_state_dict``.
 
     Returns:
@@ -109,8 +160,9 @@ def load_perch(
       inference.
 
     Raises:
-      ValueError: no version given or found, or ``weights`` of a different
-        version than ``version``.
+      ValueError: no version given, recorded or inferable (e.g. a bare v1
+        or SurfPerch state_dict), or ``weights`` of a different version
+        than ``version``.
       FileNotFoundError: ``weights`` is neither a registry name nor an
         existing file.
 
@@ -118,6 +170,7 @@ def load_perch(
 
         model = load_perch("v2", weights="DEFAULT")    # published weights
         model = load_perch(weights="perch_v2.pt")      # local file; version from its meta
+        model = load_perch("v2", weights="DEFAULT").to("cuda")   # on the GPU
         model = load_perch("v1")                       # random initialisation
     """
     wanted = version.version if isinstance(version, PerchConfig) else version
@@ -133,13 +186,16 @@ def load_perch(
         source = _resolve_weights(weights, wanted)
         if isinstance(source, Path):
             state_dict, found = _read_checkpoint(source, map_location)
-            if found is None and wanted is None:
-                raise ValueError(
-                    f"{str(source)!r} does not record its Perch version (a bare "
-                    "state_dict), and v1 and SurfPerch share one architecture, so it "
-                    "cannot be told from the tensors; pass the version, e.g. "
-                    f'load_perch("v1", weights={str(source)!r})'
-                )
+            if found is None:
+                candidates = _versions_of_shape(state_dict)
+                if len(candidates) == 1:
+                    found = candidates[0]
+                elif wanted is None:
+                    raise ValueError(_unknown_version_message(source, candidates))
+                elif candidates and wanted not in candidates:
+                    raise ValueError(
+                        f"Cannot load {' or '.join(candidates)} weights into a {wanted} model"
+                    )
             wanted = _check_version(found, wanted)
         else:
             wanted = _check_version(source.version, wanted)

@@ -33,7 +33,8 @@ Perch's Python wrapper applies before the model (``open_perch.audio``).
 Classification heads are not included.
 """
 
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _version
 
 from open_perch.audio import (
     PERCH_TARGET_PEAK,
@@ -59,8 +60,8 @@ from open_perch.model import PerchModel, PerchOutputs, PerchOutputsFull
 from open_perch.weights import PerchWeights, Weights
 
 try:
-    __version__ = version("open-perch")
-except PackageNotFoundError:  # not installed (e.g. running from a bare source tree)
+    __version__ = _version("open-perch")
+except _PackageNotFoundError:  # not installed (e.g. running from a bare source tree)
     __version__ = "0.0.0+unknown"
 
 __all__ = [
