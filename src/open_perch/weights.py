@@ -78,8 +78,9 @@ class PerchWeights(Enum):
 
     Pass a member, its name (``"V2"``) or ``"DEFAULT"`` (the member for the
     requested version) as ``weights=`` to :func:`~open_perch.load_perch` or a
-    builder such as :func:`~open_perch.perch_v2`.  ``load_perch`` also
-    takes a local ``.pt`` path there.
+    builder such as :func:`~open_perch.perch_v2`; names ignore case
+    (``"default"``, ``"v2"``).  ``load_perch`` also takes a local ``.pt``
+    path there.
     """
 
     V1 = Weights(
@@ -145,16 +146,18 @@ class PerchWeights(Enum):
         cls, weights: PerchWeights | Weights | str, version: PerchVersion
     ) -> PerchWeights | Weights:
         """Turn ``weights`` (a member, its name, ``"DEFAULT"`` or a custom
-        :class:`Weights`) into downloadable weights for ``version``.
+        :class:`Weights`) into downloadable weights for ``version``.  Names
+        ignore case: ``"default"`` and ``"v2"`` work.
 
         Raises:
           ValueError: unknown name, or weights of a different version.
         """
         if isinstance(weights, str):
-            if weights == "DEFAULT":
+            name = _registry_name(weights)
+            if name == "DEFAULT":
                 weights = cls.default(version)
-            elif weights in cls.__members__:
-                weights = cls[weights]
+            elif name is not None:
+                weights = cls[name]
             else:
                 raise ValueError(
                     f"Unknown weights {weights!r}; expected 'DEFAULT' or one of "
@@ -163,6 +166,16 @@ class PerchWeights(Enum):
         if weights.version != version:
             raise ValueError(f"Cannot load {weights.version} weights into a {version} model")
         return weights
+
+
+
+def _registry_name(name: str) -> str | None:
+    """The registry name ``name`` means, ignoring case: ``"DEFAULT"`` or a
+    :class:`PerchWeights` member name (``"V2"``); ``None`` if it is neither."""
+    upper = name.upper()
+    if upper == "DEFAULT" or upper in PerchWeights.__members__:
+        return upper
+    return None
 
 
 __all__ = ["PerchWeights", "Weights"]

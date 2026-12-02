@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.1.1 — 2026-12-02
+
+Usability fixes from a blind test of the 0.1.0 README.
+
+### Fixed
+
+- `preprocess` and `embed_audio` raise a `ValueError` for `(samples,
+  channels)` audio, the layout `soundfile.read` returns (a last dimension of
+  at most 8 that is smaller than the one before it). It used to be read as
+  thousands of 2-sample clips and fail with an out-of-memory error. The
+  message suggests `audio[:, 0]` or `open_perch.load_audio`.
+- `PackageNotFoundError` and `version` no longer appear in the `open_perch`
+  namespace.
+
+### Changed
+
+- `preprocess` and `embed_audio` accept NumPy arrays, converted with
+  `torch.as_tensor` and keeping their dtype. Anything that is neither a
+  tensor nor an ndarray, lists included, raises a `TypeError` instead of an
+  `AttributeError`.
+- `load_perch` infers `"v2"` from a bare state_dict (no `meta["version"]`)
+  by its embedding width. A bare v1 / SurfPerch state_dict still needs the
+  version, and the error now names both; a bare B1 file loaded into a v2
+  model raises the version mismatch instead of a size-mismatch error.
+- Registry names in `weights=` ignore case: `"default"` and `"v2"` work,
+  in `load_perch`, the builders and `PerchWeights.resolve`. A string that
+  matches one always means the registry; `Path("v2")` loads a file of that
+  name.
+- README: `trust_repo=True` and release pinning for torch.hub, a CPU-only
+  install recipe (torchvision from the same index as torch), a soundfile
+  example, and GPU use (`map_location` does not move the model).
+
 ## 0.1.0 — 2026-12-02
 
 First PyPI release.
