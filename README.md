@@ -20,7 +20,8 @@ authors; see [Attribution](#attribution).
 > best-effort reproduction, provided "as is", without warranties or conditions
 > of any kind, express or implied, including any warranty that it reproduces
 > the behaviour of the original models. You are responsible for validating it
-> for your use; see sections 7 and 8 of the
+> for your use; see [Use in research](#use-in-research) and sections 7 and 8
+> of the
 > [Apache License 2.0](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
 
 ## Install
@@ -311,14 +312,37 @@ tests/
   Kaggle / HF checkpoints: all 437 (B1) or 494 (B3) backbone variables convert
   cleanly per version.
 
+## Use in research
+
+open-perch is provided "as is", without warranties or conditions of any kind,
+and without any guarantee that it reproduces the official Perch or SurfPerch
+models. The agreement with the official models reported in this repository was
+measured on particular inputs, with particular software versions. It does not
+guarantee that results obtained with open-perch will match the official models
+on other data, hardware or software. The port, the converted weights and the
+preprocessing may contain errors, including errors that change results.
+
+If you use open-perch in research or in any other work, you are solely
+responsible for validating its outputs for your purpose and for the
+conclusions you draw from them. Where the results matter, check them against
+the official models. To the extent permitted by law, the authors and
+contributors of open-perch accept no responsibility or liability for any
+consequence of its use, including errors in published work and the correction
+or retraction of a publication; see sections 7 and 8 of the
+[Apache License 2.0](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
+
+When you publish results obtained with open-perch, please cite the original
+Perch / SurfPerch papers (see [Attribution](#attribution)), state that you used
+this unofficial port and give its version (`open_perch.__version__`). Please
+report suspected discrepancies with the official models as
+[issues](https://github.com/CMGeldenhuys/open-perch/issues).
+
 ## Attribution
 
-This is a *reimplementation*. The model architecture and all released weights,
-including the converted weights downloaded by `weights="DEFAULT"`, are the
-work of the Perch / SurfPerch authors and are distributed under the Apache 2.0
-licence. The code and the converted weights are provided "as is", without
-warranties or conditions of any kind; see sections 7 and 8 of the
-[licence](LICENSE).
+This is a *reimplementation*. The model architecture and the original weights
+are the work of the Perch / SurfPerch authors and are released by Google under
+the Apache License 2.0. The converted weights published with open-perch are
+derived from those weights and are distributed under the same licence.
 
 * **Perch v1**: Hamer et al. 2023, [*Global birdsong embeddings enable
   superior transfer learning for bioacoustic classification*](https://www.nature.com/articles/s41598-023-49989-z),
