@@ -145,7 +145,11 @@ def load_perch(
 
         Downloads are cached by ``torch.hub``.
       progress: show a progress bar while downloading.
-      map_location: device to load the tensors onto (``torch.load``).
+      map_location: device to load the checkpoint's tensors onto
+        (``torch.load``).  It does not move the model, which is built on the
+        CPU: call ``.to("cuda")`` on the result.
+        :meth:`~open_perch.PerchModel.embed_audio` moves its input to the
+        model's device.
       strict: passed through to ``load_state_dict``.
 
     Returns:
@@ -166,6 +170,7 @@ def load_perch(
 
         model = load_perch("v2", weights="DEFAULT")    # published weights
         model = load_perch(weights="perch_v2.pt")      # local file; version from its meta
+        model = load_perch("v2", weights="DEFAULT").to("cuda")   # on the GPU
         model = load_perch("v1")                       # random initialisation
     """
     wanted = version.version if isinstance(version, PerchConfig) else version
