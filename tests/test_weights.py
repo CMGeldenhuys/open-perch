@@ -71,6 +71,44 @@ def test_resolve() -> None:
         PerchWeights.resolve("V3", "v2")
 
 
+@pytest.mark.parametrize("name", ["default", "Default", "DEFAULT"])
+def test_resolve_default_ignores_case(name: str) -> None:
+    assert PerchWeights.resolve(name, "v2") is PerchWeights.V2
+
+
+@pytest.mark.parametrize(
+    "name,member",
+    [("v1", PerchWeights.V1), ("V2", PerchWeights.V2), ("SurfPerch", PerchWeights.SURFPERCH)],
+)
+def test_resolve_member_names_ignore_case(name: str, member: PerchWeights) -> None:
+    assert PerchWeights.resolve(name, member.version) is member
+
+
+def test_load_perch_registry_names_ignore_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``"default"`` and ``"v2"`` mean the registry, even if a file of that
+    name exists; ``Path("v2")`` is still a file."""
+    fetched: list[str] = []
+
+    def fake_get_state_dict(self: Weights, **kwargs: object) -> dict:
+        fetched.append(self.version)
+        return PerchModel(self.version).state_dict()
+
+    monkeypatch.setattr(Weights, "get_state_dict", fake_get_state_dict)
+    monkeypatch.chdir(tmp_path)
+    torch.save({"state_dict": PerchModel("v1").state_dict(), "meta": {"version": "v1"}}, "v2")
+
+    assert perch_v2(weights="default").cfg.version == "v2"
+    assert load_perch("v1", weights="Default").cfg.version == "v1"
+    assert load_perch(weights="v2").cfg.version == "v2"
+    assert load_perch(weights="surfperch").cfg.version == "surfperch"
+    assert fetched == ["v2", "v1", "v2", "surfperch"]
+    assert load_perch(weights=Path("v2")).cfg.version == "v1"     # the local file
+    with pytest.raises(ValueError, match=re.escape('load_perch("v2", weights="DEFAULT")')):
+        load_perch(weights="default")
+
+
 def test_weights_download_load_and_cache(tmp_path: Path, hub_dir: Path) -> None:
     weights = _published(tmp_path, "v1")
     expected = torch.load(Path(weights.url.removeprefix("file://")), weights_only=True)

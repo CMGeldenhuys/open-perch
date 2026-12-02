@@ -33,8 +33,8 @@ def perch_v1(
     """Perch v1 (EfficientNet-B1, PCEN mel frontend, 1280-d embeddings).
 
     Args:
-      weights: ``"DEFAULT"`` (or ``"V1"``, ``PerchWeights.V1``)
-        downloads the converted Perch v1 weights; a path loads a local
+      weights: ``"DEFAULT"`` (or ``"V1"``, ``PerchWeights.V1``; names
+        ignore case) downloads the converted Perch v1 weights; a path loads a local
         ``.pt`` file from ``open-perch convert``, which must hold Perch v1
         weights; ``None`` (default) keeps the random initialisation.
       progress: show a download progress bar.
@@ -56,8 +56,8 @@ def perch_v2(
     """Perch v2 (EfficientNet-B3, log mel frontend, 1536-d embeddings).
 
     Args:
-      weights: ``"DEFAULT"`` (or ``"V2"``, ``PerchWeights.V2``)
-        downloads the converted Perch v2 weights; a path loads a local
+      weights: ``"DEFAULT"`` (or ``"V2"``, ``PerchWeights.V2``; names
+        ignore case) downloads the converted Perch v2 weights; a path loads a local
         ``.pt`` file from ``open-perch convert``, which must hold Perch v2
         weights; ``None`` (default) keeps the random initialisation.
       progress: show a download progress bar.
@@ -79,8 +79,8 @@ def surfperch(
     """SurfPerch (EfficientNet-B1, PCEN mel frontend, 1280-d embeddings).
 
     Args:
-      weights: ``"DEFAULT"`` (or ``"SURFPERCH"``, ``PerchWeights.SURFPERCH``)
-        downloads the converted SurfPerch weights; a path loads a local
+      weights: ``"DEFAULT"`` (or ``"SURFPERCH"``,
+        ``PerchWeights.SURFPERCH``; names ignore case) downloads the converted SurfPerch weights; a path loads a local
         ``.pt`` file from ``open-perch convert``, which must hold SurfPerch
         weights; ``None`` (default) keeps the random initialisation.
       progress: show a download progress bar.

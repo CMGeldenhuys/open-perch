@@ -19,7 +19,7 @@ from torch import Tensor
 
 from open_perch.config import PerchConfig, PerchVersion, perch_config
 from open_perch.model import PerchModel
-from open_perch.weights import PerchWeights, Weights
+from open_perch.weights import PerchWeights, Weights, _registry_name
 
 _REGISTRY_NAMES = ", ".join(repr(name) for name in ("DEFAULT", *PerchWeights.__members__))
 
@@ -27,18 +27,22 @@ _REGISTRY_NAMES = ", ".join(repr(name) for name in ("DEFAULT", *PerchWeights.__m
 def _resolve_weights(
     weights: PerchWeights | Weights | str | os.PathLike[str], version: PerchVersion | None
 ) -> PerchWeights | Weights | Path:
-    """Map ``weights`` to published weights or to an existing local file."""
+    """Map ``weights`` to published weights or to an existing local file.
+
+    A ``str`` that matches a registry name, ignoring case, always means the
+    registry; only a non-matching ``str`` or an ``os.PathLike`` is a path."""
     if isinstance(weights, (PerchWeights, Weights)):
         return weights
-    if isinstance(weights, str) and weights == "DEFAULT":
+    name = _registry_name(weights) if isinstance(weights, str) else None
+    if name == "DEFAULT":
         if version is None:
             raise ValueError(
-                'weights="DEFAULT" needs a version: use load_perch("v2", weights="DEFAULT") '
-                'or perch_v2(weights="DEFAULT")'
+                f"weights={weights!r} needs a version: use "
+                'load_perch("v2", weights="DEFAULT") or perch_v2(weights="DEFAULT")'
             )
         return PerchWeights.default(version)
-    if isinstance(weights, str) and weights in PerchWeights.__members__:
-        return PerchWeights[weights]
+    if name is not None:
+        return PerchWeights[name]
     path = Path(weights)
     if not path.is_file():
         raise FileNotFoundError(
@@ -133,6 +137,11 @@ def load_perch(
           metadata.  A bare state_dict has none: v2 is inferred from its
           tensor shapes, but v1 and SurfPerch share one architecture, so
           for those pass ``version``.
+
+        Registry names (``"DEFAULT"``, ``"V1"``, ``"V2"``, ``"SURFPERCH"``)
+        ignore case, so ``"default"`` and ``"v2"`` work.  A string that
+        matches one, ignoring case, always means the registry, even if a
+        file of that name exists; pass ``Path("v2")`` to load such a file.
 
         Downloads are cached by ``torch.hub``.
       progress: show a progress bar while downloading.
