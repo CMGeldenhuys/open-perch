@@ -30,13 +30,59 @@ authors; see [Attribution](#attribution).
 
 ## Install
 
+Install the PyTorch build for your hardware first, then open-perch. The
+`[audio]` extra adds `soundfile` for `open_perch.load_audio`.
+
+**CPU only** (laptops, CI; about 1 GB):
+
 ```sh
+pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install "open-perch[audio]"
 ```
 
-The base package (`pip install open-perch`) needs only `torch`, `torchaudio`,
-`timm` and `numpy` (plus `torchvision`, which `timm` depends on); that is all
-training and inference need. The extras are optional:
+**NVIDIA GPU (CUDA)** (about 5.5 GB):
+
+```sh
+pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu132
+pip install "open-perch[audio]"
+```
+
+`cu132` matches the CUDA build PyPI ships for Linux. For an older NVIDIA
+driver, pick the matching index (e.g. `cu130`, `cu126`) at
+[pytorch.org](https://pytorch.org/get-started/locally/). On Linux, a plain
+`pip install "open-perch[audio]"` also installs the CUDA build; on macOS it
+installs the CPU build, which can use Apple-silicon GPUs through `"mps"`.
+
+Install all three of torch, torchaudio and torchvision from the same index:
+`timm` depends on torchvision, and a torchvision built for a different torch
+fails with `operator torchvision::nms does not exist`. A CPU-only torch cannot
+use a GPU: `.to("cuda")` raises `Torch not compiled with CUDA enabled`, so
+reinstall from a CUDA index to switch.
+
+**With [uv](https://docs.astral.sh/uv/).** In a uv project, declare the
+PyTorch index in `pyproject.toml`, so that `uv add`, `uv lock` and `uv sync`
+keep using it:
+
+```toml
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"   # or .../whl/cu132 for CUDA
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchaudio = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+```
+
+```sh
+uv add "open-perch[audio]" torch torchaudio torchvision
+```
+
+**Dependencies and extras.** The base package (`open-perch`) needs only
+`torch`, `torchaudio`, `timm` and `numpy` (plus `torchvision`, which `timm`
+depends on); that is all training and inference need. The extras are
+optional:
 
 | Extra          | Adds                                    | Needed for                                                                                   |
 |----------------|-----------------------------------------|----------------------------------------------------------------------------------------------|
@@ -47,23 +93,8 @@ training and inference need. The extras are optional:
 **TensorFlow is not a runtime dependency.** It is only used by the converter
 and the parity scripts, and only installed with `[conversion]`.
 
-**CPU-only install.** On Linux, `pip install "open-perch[audio]"` pulls the
-CUDA builds of torch from PyPI, which take several GB. For a CPU-only
-install, get torch, torchaudio and torchvision from PyTorch's CPU index
-first, then install open-perch:
-
-```sh
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
-pip install "open-perch[audio]"
-```
-
-torchvision must come from the same index as torch: `timm` depends on it,
-and a PyPI torchvision built for a different torch fails with
-`operator torchvision::nms does not exist`.
-
-`uv pip install ...` works in place of `pip install` if you use
-[uv](https://docs.astral.sh/uv/). For development, clone the repository and run
-`pip install -e ".[test]"`.
+For development, clone the repository and run `uv sync --extra test` (or
+`pip install -e ".[test]"`).
 
 ## Quickstart
 
@@ -76,12 +107,14 @@ model = perch_v2(weights="DEFAULT")       # downloads the converted weights once
 audio = load_audio("recording.wav")       # (samples,) float32 at 32 kHz, first channel
 # 32_000 because load_audio already resampled to 32 kHz. If you load audio
 # yourself, pass its native sample rate; embed_audio resamples it.
-emb = model.embed_audio(audio, 32_000)    # (n_windows, 1536), one per 5 s window
+emb = model.embed_audio(audio, 32_000)    # (n_windows, 1536), one per full 5 s window;
+                                          # a trailing partial window is dropped
 ```
 
 `weights="DEFAULT"` downloads the converted checkpoint for that model from
 this repository's `weights-v1` GitHub release into torch.hub's cache
-(`~/.cache/torch/hub/checkpoints` by default) and checks it against the
+(`~/.cache/torch/hub/checkpoints` by default; set `TORCH_HOME` or call
+`torch.hub.set_dir` to keep it elsewhere) and checks it against the
 SHA-256 prefix in its file name. `perch_v1` and `surfperch` work the same way
 (see [Models](#models)), and `load_perch("v2", weights="DEFAULT")` is
 equivalent to `perch_v2(weights="DEFAULT")`. Without `weights` the model is
@@ -108,8 +141,12 @@ x, sr = soundfile.read("recording.wav", always_2d=True)   # (samples, channels)
 emb = model.embed_audio(x[:, 0], sr)
 ```
 
-**GPU.** `map_location` only decides where the weights are loaded; it does
-not move the model. Move the model yourself:
+`torchaudio.load` returns `(channels, samples)` instead: take `wav[0]`. Passed
+whole, each channel is embedded as a separate clip.
+
+**GPU.** This needs a CUDA build of torch (see [Install](#install)).
+`map_location` only decides where the weights are loaded; it does not move the
+model. Move the model yourself:
 
 ```python
 model = perch_v2(weights="DEFAULT").to("cuda")
