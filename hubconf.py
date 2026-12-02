@@ -7,7 +7,7 @@
 
 ``trust_repo=True`` skips torch.hub's ``(y/N)`` prompt, which fails with
 ``EOFError`` in scripts and CI.  torch.hub loads the repository's ``master``
-branch by default; pin a release tag, e.g. ``"CMGeldenhuys/open-perch:v0.1.0"``.
+branch by default; pin a release tag, e.g. ``"CMGeldenhuys/open-perch:v0.1.1"``.
 An ``open_perch`` already imported in the process (e.g. a pip install) is used
 instead of this checkout, with a warning.
 

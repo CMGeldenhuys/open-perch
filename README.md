@@ -138,7 +138,7 @@ model = torch.hub.load(
 `trust_repo=True` skips torch.hub's `(y/N)` prompt for an untrusted
 repository, which otherwise fails with `EOFError` in scripts and CI. torch.hub
 loads the repository's `master` branch by default; to pin a release tag, use
-e.g. `"CMGeldenhuys/open-perch:v0.1.0"`. If `open_perch` is already imported
+e.g. `"CMGeldenhuys/open-perch:v0.1.1"`. If `open_perch` is already imported
 in the same Python process (for example a pip-installed copy), torch.hub uses
 that copy, not the one it downloaded, and warns.
 
@@ -458,7 +458,7 @@ If you would also like to acknowledge this project, please cite it as follows,
 with the version you used:
 
 > Geldenhuys, C. M. (2026). *open-perch: a faithful PyTorch reimplementation of
-> the Perch and SurfPerch bioacoustic encoders* (Version 0.1.0) [Computer
+> the Perch and SurfPerch bioacoustic encoders* (Version 0.1.1) [Computer
 > software]. https://github.com/CMGeldenhuys/open-perch
 
 ```bibtex
@@ -467,7 +467,7 @@ with the version you used:
   title   = {open-perch: a faithful PyTorch reimplementation of the Perch and
              SurfPerch bioacoustic encoders},
   year    = {2026},
-  version = {0.1.0},
+  version = {0.1.1},
   url     = {https://github.com/CMGeldenhuys/open-perch}
 }
 ```
