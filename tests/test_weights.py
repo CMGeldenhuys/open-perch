@@ -251,6 +251,15 @@ def test_builders_are_exported_at_the_top_level() -> None:
     assert surfperch().cfg.version == "surfperch"
 
 
+def test_package_namespace_has_no_helper_imports() -> None:
+    """``importlib.metadata`` helpers used for ``__version__`` stay private."""
+    import open_perch
+
+    assert isinstance(open_perch.__version__, str)
+    for name in ("version", "PackageNotFoundError"):
+        assert not hasattr(open_perch, name), name
+
+
 @pytest.mark.parametrize("entry", ["perch_v1", "perch_v2", "surfperch"])
 def test_torch_hub_entry_points(entry: str) -> None:
     model = torch.hub.load(str(REPO_ROOT), entry, source="local", weights=None)
