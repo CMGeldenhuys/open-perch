@@ -1,0 +1,34 @@
+open-perch
+Copyright 2025 CM Geldenhuys
+
+open-perch is an independent, unofficial PyTorch reimplementation of the
+Perch v1, Perch v2 and SurfPerch bioacoustic models.  It is not affiliated
+with, endorsed by or supported by Google LLC or the authors of Perch and
+SurfPerch.  It is provided "AS IS", without warranties or conditions of any
+kind; see sections 7 and 8 of the Apache License, Version 2.0 (LICENSE).
+
+Converted model weights
+-----------------------
+
+The converted weights published as the open-perch "weights-v1" GitHub
+release are derived from Google's TensorFlow SavedModels on Kaggle, each
+licensed under the Apache License, Version 2.0:
+
+* Perch v1: kaggle.com/models/google/bird-vocalization-classifier,
+  framework tensorFlow2, variation "bird-vocalization-classifier", version 8.
+  Copyright 2023 Google, LLC.  Copyright 2025 Google, LLC.
+* Perch v2: kaggle.com/models/google/bird-vocalization-classifier,
+  framework tensorFlow2, variation "perch_v2", version 2.
+  Copyright 2025 Google, LLC.
+* SurfPerch: kaggle.com/models/google/surfperch, framework tensorFlow2,
+  variation "1", version 1.
+  Copyright 2024 Google, LLC.
+
+Changes made: the encoder (EfficientNet backbone) variables of each
+SavedModel were converted by open-perch's converter (`open-perch convert`)
+to a PyTorch state_dict: tensors were renamed and their axes permuted to
+PyTorch layouts; numerical values are unchanged.  The classification heads
+and label files are not included.
+
+"Perch", "SurfPerch" and "Google" are used only to identify the origin of the
+models; no trademark rights are granted or implied.

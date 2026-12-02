@@ -1,5 +1,7 @@
-#!/usr/bin/env python
-"""Convert a Perch TF SavedModel to a open-perch PyTorch state_dict.
+"""Convert a Perch TF SavedModel to an open-perch PyTorch state_dict.
+
+Needs the ``[conversion]`` extra (TensorFlow, kagglehub, huggingface-hub),
+imported lazily: importing this module does not import TensorFlow.
 
 The Perch v2 export ships with fully semantic variable names of the form
 ``params.embedding_model.backbone.{Module}.{Submodule}.{leaf}``, so we map
@@ -36,8 +38,9 @@ Tensor layouts
 
 Usage::
 
-    python scripts/convert_checkpoint.py \\
-        --version v2 --source hf --out perch_v2.pt
+    open-perch convert --version v2 --source kaggle --out perch_v2.pt
+
+or from Python, :func:`convert_checkpoint` then :func:`save_checkpoint`.
 """
 
 from __future__ import annotations
@@ -45,20 +48,20 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import logging
 import math
 import re
-import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "src"))
+from open_perch.config import PerchConfig, PerchVersion, perch_config
+from open_perch.model import PerchModel
 
-from open_perch.config import PerchConfig, PerchVersion, perch_config  # noqa: E402
-from open_perch.model import PerchModel  # noqa: E402
+logger: logging.Logger = logging.getLogger(__name__)
 
+_EXTRA_HINT = "pip install 'open-perch[conversion]'"
 
 # ---------------------------------------------------------------------------
 # Source resolution
@@ -66,23 +69,37 @@ from open_perch.model import PerchModel  # noqa: E402
 
 
 def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path:
+    """Locate (downloading if needed) the SavedModel directory for ``version``.
+
+    Args:
+      source: ``"kaggle"``, ``"hf"`` or ``"local"`` (see :func:`convert_checkpoint`).
+      path: SavedModel directory for ``"local"``; for ``"kaggle"`` / ``"hf"``,
+        an optional override of the default model slug / repo id.
+      version: ``"v1"``, ``"v2"`` or ``"surfperch"``.
+
+    Returns:
+      Path of the unpacked SavedModel directory.
+
+    Raises:
+      ImportError: kagglehub / huggingface_hub could not be imported.
+      ValueError: unknown ``source``, ``"local"`` without ``path``, or v1
+        requested from ``"hf"`` without ``path``.
+    """
     if source == "local":
         if path is None:
-            raise SystemExit("--source local requires --path")
+            raise ValueError("source='local' requires path=<SavedModel dir>")
         return Path(path)
 
     if source == "hf":
         try:
             from huggingface_hub import snapshot_download
         except ImportError as e:
-            raise SystemExit(
-                "huggingface_hub not installed.  `uv pip install open-perch[conversion]`."
-            ) from e
+            raise ImportError(f"could not import huggingface_hub ({e}): {_EXTRA_HINT}") from e
         if path is None and version == "v1":
             # `cgeorgiaw/Perch` hosts the v2 SavedModel only.  There is no
             # canonical HF mirror of v1 -- use Kaggle, or pass an explicit
             # `--path` to a custom HF repo.
-            raise SystemExit(
+            raise ValueError(
                 "No HuggingFace mirror exists for Perch v1.  Use "
                 "`--source kaggle` (the canonical upload at "
                 "google/bird-vocalization-classifier) or pass an explicit "
@@ -95,24 +112,24 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
         try:
             import kagglehub
         except ImportError as e:
-            raise SystemExit(
-                "kagglehub not installed.  `uv pip install open-perch[conversion]`."
-            ) from e
+            raise ImportError(f"could not import kagglehub ({e}): {_EXTRA_HINT}") from e
         # The Kaggle "variation" slug differs from the open-perch version
         # string: v1 was published under the model's own slug
         # (`bird-vocalization-classifier`) before the v2 release introduced
         # a separate `perch_v2` variation; surfperch lives at its own model.
+        # The trailing version is pinned (kagglehub otherwise downloads the
+        # latest) to the one the released weights came from (see NOTICE).
         if path is not None:
             slug = path
         elif version == "v2":
-            slug = "google/bird-vocalization-classifier/tensorFlow2/perch_v2"
+            slug = "google/bird-vocalization-classifier/tensorFlow2/perch_v2/2"
         elif version == "surfperch":
-            slug = "google/surfperch/tensorFlow2/1"
+            slug = "google/surfperch/tensorFlow2/1/1"
         else:
-            slug = "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier"
+            slug = "google/bird-vocalization-classifier/tensorFlow2/bird-vocalization-classifier/8"
         return Path(kagglehub.model_download(slug))
 
-    raise SystemExit(f"Unknown --source: {source!r}")
+    raise ValueError(f"Unknown source {source!r}; expected 'kaggle', 'hf' or 'local'")
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +139,18 @@ def resolve_source(source: str, path: str | None, version: PerchVersion) -> Path
 
 @dataclasses.dataclass(frozen=True)
 class ParsedVar:
+    """One backbone variable read from a Perch SavedModel.
+
+    Attributes:
+      collection: Flax collection, ``"params"`` or ``"batch_stats"``.
+      module: Flax module path, e.g. ``"Stem_0.Conv_0"`` or
+        ``"MBConv_3.DepthwiseConv"``.
+      leaf: variable name within the module (``"kernel"``, ``"scale"``,
+        ``"bias"``, ``"mean"`` or ``"var"``).
+      shape: shape of ``value``.
+      value: the variable as a ``numpy.ndarray`` in TF/Flax layout.
+    """
+
     collection: str          # "params" | "batch_stats"
     module: str              # e.g. "Stem_0.Conv_0" | "MBConv_3.DepthwiseConv" | "Head_0.BatchNorm_0"
     leaf: str                # "kernel" | "scale" | "bias" | "mean" | "var"
@@ -145,19 +174,17 @@ def load_tf_variables_named(savedmodel_dir: Path) -> list[ParsedVar]:
     try:
         import tensorflow as tf
     except ImportError as e:
-        raise SystemExit(
-            "tensorflow not installed.  `uv pip install open-perch[conversion]`."
-        ) from e
+        raise ImportError(f"could not import tensorflow ({e}): {_EXTRA_HINT}") from e
 
-    print(f"[tf] loading SavedModel from {savedmodel_dir}", flush=True)
+    logger.info(f"[tf] loading SavedModel from {savedmodel_dir}")
     obj = tf.saved_model.load(str(savedmodel_dir))
     if "serving_default" not in obj.signatures:
-        raise SystemExit(
+        raise RuntimeError(
             f"SavedModel has no 'serving_default' signature; got {list(obj.signatures)}"
         )
     sig = obj.signatures["serving_default"]
     raw_vars = list(sig.variables)
-    print(f"[tf] {len(raw_vars)} signature variables", flush=True)
+    logger.info(f"[tf] {len(raw_vars)} signature variables")
 
     parsed: list[ParsedVar] = []
     for v in raw_vars:
@@ -278,11 +305,9 @@ def load_tf_variables_indexed(
     try:
         import tensorflow as tf
     except ImportError as e:
-        raise SystemExit(
-            "tensorflow not installed.  `uv pip install open-perch[conversion]`."
-        ) from e
+        raise ImportError(f"could not import tensorflow ({e}): {_EXTRA_HINT}") from e
 
-    print(f"[tf] loading SavedModel from {savedmodel_dir}", flush=True)
+    logger.info(f"[tf] loading SavedModel from {savedmodel_dir}")
     ckpt_path = str(savedmodel_dir / "variables" / "variables")
     reader = tf.train.load_checkpoint(ckpt_path)
 
@@ -298,7 +323,7 @@ def load_tf_variables_indexed(
         indexed.append((idx, k, shape))
     indexed.sort()
     n_total = len(indexed)
-    print(f"[tf] {n_total} indexed variables", flush=True)
+    logger.info(f"[tf] {n_total} indexed variables")
 
     bs_leaves = _backbone_leaves_flax_order(version, "batch_stats")
     params_leaves = _backbone_leaves_flax_order(version, "params")
@@ -306,7 +331,7 @@ def load_tf_variables_indexed(
     n_params = len(params_leaves)
     n_skip = n_total - n_bs - n_params
     if n_skip < 0:
-        raise SystemExit(
+        raise RuntimeError(
             f"v1 layout: not enough variables ({n_total}) for "
             f"batch_stats({n_bs}) + params({n_params})"
         )
@@ -316,12 +341,12 @@ def load_tf_variables_indexed(
     # the Stem conv kernel (3, 3, 1, 32).
     expected_head_dim = 1280 if _arch_for(version) == "v1" else 1536
     if indexed[0][2] != (expected_head_dim,):
-        raise SystemExit(
+        raise RuntimeError(
             f"v1 layout sanity check failed: expected index 0 to be "
             f"({expected_head_dim},) (Head BN mean), got {indexed[0][2]}"
         )
     if indexed[-1][2] != (3, 3, 1, 32):
-        raise SystemExit(
+        raise RuntimeError(
             f"v1 layout sanity check failed: expected index {n_total - 1} to "
             f"be (3, 3, 1, 32) (Stem conv kernel), got {indexed[-1][2]}"
         )
@@ -409,11 +434,20 @@ def build_mbconv_index(version: PerchVersion) -> list[tuple[int, int]]:
 
 @dataclasses.dataclass
 class Mapping:
+    """Where one Perch variable goes in the ``PerchModel`` state_dict.
+
+    Attributes:
+      pt_key: target ``state_dict`` key.
+      layout: tensor layout conversion for :func:`apply_layout`:
+        ``"conv"``, ``"depthwise"``, ``"se_dense"`` or ``"identity"``.
+    """
+
     pt_key: str
     layout: str   # "conv" | "depthwise" | "se_dense" | "identity"
 
 
 def stem_mappings() -> dict[tuple[str, str], Mapping]:
+    """Mappings for the stem conv and BatchNorm, keyed by ``(module, leaf)``."""
     return {
         ("Stem_0.Conv_0",         "kernel"): Mapping("backbone.encoder.conv_stem.weight",            "conv"),
         ("Stem_0.BatchNorm_0",    "scale"):  Mapping("backbone.encoder.bn1.weight",                  "identity"),
@@ -424,6 +458,7 @@ def stem_mappings() -> dict[tuple[str, str], Mapping]:
 
 
 def head_mappings() -> dict[tuple[str, str], Mapping]:
+    """Mappings for the head conv and BatchNorm, keyed by ``(module, leaf)``."""
     return {
         ("Head_0.Conv_0",         "kernel"): Mapping("backbone.encoder.conv_head.weight",            "conv"),
         ("Head_0.BatchNorm_0",    "scale"):  Mapping("backbone.encoder.bn2.weight",                  "identity"),
@@ -487,6 +522,12 @@ def mbconv_mappings_inverted_residual(
 
 
 def build_all_mappings(version: PerchVersion) -> dict[tuple[str, str], Mapping]:
+    """All backbone mappings (stem, every MBConv block, head) for ``version``.
+
+    Returns:
+      ``{(perch_module, leaf): Mapping}`` covering every learned backbone
+      tensor of ``PerchModel(version)``.
+    """
     out: dict[tuple[str, str], Mapping] = {}
     out.update(stem_mappings())
     out.update(head_mappings())
@@ -504,6 +545,19 @@ def build_all_mappings(version: PerchVersion) -> dict[tuple[str, str], Mapping]:
 
 
 def apply_layout(layout: str, value: Any) -> torch.Tensor:
+    """Convert one TF/Flax array to the PyTorch tensor layout.
+
+    Args:
+      layout: ``"conv"``, ``"depthwise"``, ``"se_dense"`` or ``"identity"``
+        (see the module docstring for the permutations).
+      value: the ``numpy.ndarray`` read from the SavedModel.
+
+    Returns:
+      A contiguous tensor that owns its memory.
+
+    Raises:
+      RuntimeError: unknown ``layout`` or an array of unexpected rank/shape.
+    """
     t = torch.from_numpy(value).contiguous().clone()
     if layout == "conv":
         # TF (H,W,Cin,Cout) -> PT (Cout,Cin,H,W)
@@ -537,6 +591,22 @@ def apply_layout(layout: str, value: Any) -> torch.Tensor:
 def convert_state_dict(
     cfg: PerchConfig, tf_vars: list[ParsedVar]
 ) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+    """Map parsed SavedModel variables onto a ``PerchModel`` state_dict.
+
+    Every mapped tensor is shape-checked against ``PerchModel(cfg)``; every
+    learned backbone tensor must be covered exactly once.
+
+    Args:
+      cfg: configuration of the model the weights belong to.
+      tf_vars: backbone variables from :func:`load_tf_variables`.
+
+    Returns:
+      ``(state_dict, meta)`` as described in :func:`convert_checkpoint`.
+
+    Raises:
+      RuntimeError: a shape mismatch, a duplicate or missing mapping, or a
+        model parameter left without a source variable.
+    """
     mapping = build_all_mappings(cfg.version)
 
     # Build a quick lookup of expected PT shapes for sanity-checking.
@@ -584,7 +654,7 @@ def convert_state_dict(
     if missing_tf_pairs:
         raise RuntimeError(
             "Mappings have no source TF variable:\n  - "
-            + "\n  - ".join(f"{m}.{l}" for m, l in sorted(missing_tf_pairs))
+            + "\n  - ".join(f"{mod}.{leaf}" for mod, leaf in sorted(missing_tf_pairs))
         )
 
     # Sanity: PT params/buffers that don't appear in our mapping are either
@@ -616,16 +686,74 @@ def convert_state_dict(
 
 
 # ---------------------------------------------------------------------------
-# CLI
+# Public API
+# ---------------------------------------------------------------------------
+
+Source = Literal["kaggle", "hf", "local"]
+
+
+def convert_checkpoint(
+    version: PerchVersion,
+    source: Source = "kaggle",
+    path: str | Path | None = None,
+) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:
+    """Convert an official Perch SavedModel into a ``PerchModel`` state_dict.
+
+    Args:
+      version: ``"v1"``, ``"v2"`` or ``"surfperch"``.
+      source: where the SavedModel comes from:
+
+        * ``"kaggle"`` (default): downloaded with kagglehub (anonymous for
+          public models).  The only public source of v1 and SurfPerch.
+        * ``"hf"``: the ``cgeorgiaw/Perch`` HuggingFace mirror (v2 only).
+        * ``"local"``: an unpacked SavedModel directory given by ``path``.
+      path: SavedModel directory for ``source="local"``; for ``"kaggle"`` /
+        ``"hf"``, an optional override of the default model slug / repo id.
+
+    Returns:
+      ``(state_dict, meta)``.  ``state_dict`` loads into
+      ``PerchModel(version)`` with ``strict=True``; ``meta`` records the
+      version, timm architecture and how many TF variables were used.
+
+    Raises:
+      ImportError: the ``[conversion]`` extra could not be imported.
+      ValueError: bad ``source`` / ``path`` combination.
+      RuntimeError: the SavedModel does not have the expected layout.
+    """
+    cfg = perch_config(version)
+    savedmodel_dir = resolve_source(source, None if path is None else str(path), version)
+    logger.info("[convert] SavedModel dir: %s", savedmodel_dir)
+    tf_vars = load_tf_variables(savedmodel_dir, version)
+    logger.info("[convert] %d backbone TF variables", len(tf_vars))
+    return convert_state_dict(cfg, tf_vars)
+
+
+def save_checkpoint(
+    state_dict: dict[str, torch.Tensor], meta: dict[str, Any], out: str | Path
+) -> Path:
+    """Write ``{"state_dict": ..., "meta": ...}`` to ``out``, the format
+    :func:`open_perch.load_perch` reads (``load_perch(weights=out)``), which
+    takes the version from ``meta["version"]``."""
+    out_path = Path(out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"state_dict": state_dict, "meta": meta}, out_path)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# CLI (``open-perch convert``)
 # ---------------------------------------------------------------------------
 
 
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(
-        description=(__doc__ or "Convert Perch SavedModel to PyTorch.").splitlines()[0]
-    )
+def add_arguments(p: argparse.ArgumentParser) -> None:
+    """Add the ``open-perch convert`` options to ``p``."""
     p.add_argument("--version", choices=("v1", "v2", "surfperch"), required=True)
-    p.add_argument("--source", choices=("hf", "kaggle", "local"), required=True)
+    p.add_argument(
+        "--source",
+        choices=("kaggle", "hf", "local"),
+        default="kaggle",
+        help="Where to get the SavedModel (default: kaggle; hf has v2 only).",
+    )
     p.add_argument(
         "--path",
         help=(
@@ -635,36 +763,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--out", required=True, help="Output .pt file path.")
     p.add_argument(
-        "--strict-load",
+        "--check-load",
         action="store_true",
-        help="After conversion, load into PerchModel with strict=False as a sanity check.",
+        help="After conversion, load the weights into PerchModel (strict) as a sanity check.",
     )
-    args = p.parse_args(argv)
 
-    cfg = perch_config(args.version)
-    savedmodel_dir = resolve_source(args.source, args.path, args.version)
-    print(f"[convert] SavedModel dir: {savedmodel_dir}")
 
-    tf_vars = load_tf_variables(savedmodel_dir, args.version)
-    print(f"[convert] {len(tf_vars)} backbone TF variables")
-
-    state_dict, meta = convert_state_dict(cfg, tf_vars)
-
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": state_dict, "meta": meta}, out_path)
+def run(args: argparse.Namespace) -> int:
+    """Run ``open-perch convert`` with parsed ``args``."""
+    state_dict, meta = convert_checkpoint(args.version, args.source, args.path)
+    out_path = save_checkpoint(state_dict, meta, args.out)
     print(f"[convert] wrote {out_path} ({len(state_dict)} tensors)")
-
-    if args.strict_load:
+    if args.check_load:
         from open_perch.checkpoints import load_perch
-        # strict=False because frontend buffers + num_batches_tracked are
-        # not part of state_dict and not part of TF either.
-        model = load_perch(cfg, weights_path=out_path, strict=False)
-        print(f"[convert] load OK; embedding_dim={model.embedding_dim}")
 
+        model = load_perch(args.version, weights=out_path)
+        print(f"[convert] load OK; embedding_dim={model.embedding_dim}")
     print(json.dumps(meta, indent=2))
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

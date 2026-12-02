@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 
+import pytest
 import torch
 
 from open_perch.config import (
+    PERCH_V1_CONFIG,
     FrontendConfig,
     LogScalingConfig,
-    PERCH_V1_CONFIG,
+    perch_config,
 )
 from open_perch.frontend import (
     MelSpectrogramFrontend,
@@ -110,14 +112,39 @@ def test_pcen_silence_is_zero() -> None:
     assert torch.allclose(out, torch.zeros_like(out), atol=1e-7)
 
 
-def test_tone_has_peak_at_expected_mel() -> None:
-    """A 1 kHz pure tone should energise the mel bin closest to 1 kHz."""
-    cfg = FrontendConfig()
+def _tone_peak_bin(cfg: FrontendConfig, freq_hz: float = 1000.0) -> int:
     front = MelSpectrogramFrontend(cfg)
     t = torch.arange(cfg.num_samples, dtype=torch.float32) / cfg.sample_rate
-    audio = 0.5 * torch.sin(2 * torch.pi * 1000.0 * t)
+    audio = 0.5 * torch.sin(2 * torch.pi * freq_hz * t)
     out = front(audio.unsqueeze(0))           # (1,1,T,F)
-    avg = out[0, 0].mean(dim=0)               # average over time
-    # The peak mel bin should be well inside the [freq_min, freq_max] range.
-    peak = int(avg.argmax())
-    assert 1 <= peak <= cfg.n_mels - 2
+    return int(out[0, 0].mean(dim=0).argmax())  # average over time
+
+
+@pytest.mark.parametrize("version", ["v2", "surfperch"])
+def test_tone_peaks_at_mel_bin_of_its_fft_bin(version: str) -> None:
+    """A 1 kHz tone sits exactly on FFT bin 32 (32 kHz / 1024 = 31.25 Hz);
+    its mel peak must be the mel band that weights that FFT bin most."""
+    cfg = perch_config(version).frontend
+    fft_bin = round(1000.0 * cfg.n_fft / cfg.sample_rate)
+    expected = int(MelSpectrogramFrontend(cfg).mel_matrix[fft_bin].argmax())
+    assert _tone_peak_bin(cfg) == expected
+
+
+def test_v1_tone_peaks_at_bin_48() -> None:
+    """The v1 TF SavedModel puts a 1 kHz tone's peak at mel bin 48, which is
+    what pins v1's (60, 10000) Hz mel range (see the config comment)."""
+    assert _tone_peak_bin(PERCH_V1_CONFIG.frontend) == 48
+
+
+@pytest.mark.parametrize(
+    "version,periodic,window_sum",
+    [("v1", True, 320.0), ("v2", False, 319.5), ("surfperch", False, 319.5)],
+)
+def test_hann_window_convention(version: str, periodic: bool, window_sum: float) -> None:
+    """v1's SavedModel stores its Hann window as ``Const_1`` with sum 320.0
+    (periodic); v2 and SurfPerch use the symmetric window (sum 319.5).
+    Swapping either convention measurably breaks SavedModel parity."""
+    cfg = perch_config(version).frontend
+    assert cfg.window_periodic is periodic
+    front = MelSpectrogramFrontend(cfg)
+    assert math.isclose(front.window.sum().item(), window_sum, abs_tol=1e-3)

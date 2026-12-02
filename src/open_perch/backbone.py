@@ -1,10 +1,13 @@
 """EfficientNet backbone wrapper.
 
-Uses timm's ``tf_efficientnet_b{1,3}`` variants, which already match the
+Uses timm's ``tf_efficientnet_b{1,3}`` variants, which match the
 TensorFlow EfficientNet numerics that Perch was trained with:
-  * ``bn_eps=1e-3`` (TF default, vs PyTorch's 1e-5).
-  * ``pad_type='same'`` -> Conv2dSame, emulating TF's asymmetric SAME padding.
-  * SiLU/Swish activation, drop_path stochastic depth.
+  * ``pad_type='same'`` -> Conv2dSame, emulating TF's asymmetric SAME padding
+    (except the stem, which Perch runs with VALID padding; patched below).
+  * SiLU/Swish activation in stem, MBConv blocks and head, plus drop_path
+    stochastic depth.
+  * ``bn_eps=1e-5``: Flax's ``nn.BatchNorm`` default, overriding timm's
+    tf_efficientnet default of 1e-3 (the TF Keras value).
 
 We instantiate with ``in_chans=1`` and ``num_classes=0`` so the model takes a
 single-channel (mel-spec) input and outputs the bare backbone -- no Perch
@@ -19,6 +22,7 @@ training.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, cast
 
 import timm
 import torch
@@ -29,7 +33,14 @@ from open_perch.config import PerchConfig
 
 @dataclass
 class BackboneOutputs:
-    """Bundle of outputs from a single forward pass."""
+    """Outputs of one :meth:`EfficientNetBackbone.forward` pass.
+
+    Attributes:
+      embedding: ``(B, D)`` global-average-pooled feature map.
+      spatial: ``(B, D, H, W)`` final feature map (after ``conv_head``).
+      stages: per-stage ``(B, C_i, H_i, W_i)`` maps (before ``conv_head``);
+        empty unless ``want_stages=True``.
+    """
 
     embedding: Tensor              # (B, D) global-avg-pooled
     spatial: Tensor                # (B, D, H, W) final feature map (post-conv_head)
@@ -62,27 +73,17 @@ def _patch_stem_to_valid_padding(encoder: nn.Module) -> None:
     encoder.conv_stem = new
 
 
-def _patch_block_activations_to_relu(encoder: nn.Module) -> None:
-    """Replace SiLU activations inside ``encoder.blocks`` with ReLU.
-
-    Perch v2's MBConv ops use ``nn.relu`` (per ``chirp/models/efficientnet.py``
-    OpSet.activation), while timm's tf_efficientnet defaults to SiLU.  We
-    leave stem (``encoder.bn1.act``) and head (``encoder.bn2.act``) as SiLU
-    because Perch's stem/head_activation is ``nn.swish``.
-    """
-    for stage in encoder.blocks:
-        for block in stage:
-            for child_name, child in list(block.named_modules()):
-                if isinstance(child, nn.SiLU):
-                    # `child` is itself a module reference; reach its parent
-                    # in `block` to reassign.
-                    parent_path, _, leaf = child_name.rpartition(".")
-                    parent = block.get_submodule(parent_path) if parent_path else block
-                    setattr(parent, leaf, nn.ReLU(inplace=True))
-
-
 class EfficientNetBackbone(nn.Module):
-    """timm tf_efficientnet wrapped to expose pooled + spatial + per-stage."""
+    """timm ``tf_efficientnet_b{1,3}`` exposing pooled, spatial and per-stage outputs.
+
+    Takes the frontend's ``(B, 1, T, F)`` spectrogram.  Usually built for you
+    by :class:`~open_perch.PerchModel`.
+
+    Args:
+      cfg: model configuration (selects B1 or B3 via ``cfg.timm_model``).
+      in_chans: input channels (1 for a mel spectrogram).
+      drop_path_rate: stochastic-depth rate; defaults to ``cfg.drop_path_rate``.
+    """
 
     def __init__(
         self,
@@ -93,14 +94,14 @@ class EfficientNetBackbone(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.in_chans = in_chans
-        self.drop_path_rate = (
+        self.drop_path_rate: float = (
             drop_path_rate if drop_path_rate is not None else cfg.drop_path_rate
         )
 
         # forward_features() returns the unpooled spatial map AFTER conv_head
         # + bn2 -- this is the 1536-channel (B3) / 1280-channel (B1) feature
         # map that Perch GAP-pools into the embedding.
-        self.encoder = timm.create_model(
+        self.encoder: nn.Module = timm.create_model(
             cfg.timm_model,
             pretrained=False,
             in_chans=in_chans,
@@ -112,12 +113,10 @@ class EfficientNetBackbone(nn.Module):
             bn_eps=1e-5,
         )
 
-        # NOTE: chirp/models/efficientnet.py OpSet.activation defaults to
-        # nn.relu in the open-source code, but empirical comparison against
-        # the released v2 checkpoint shows the production network uses
-        # SiLU/Swish in MBConv blocks (matching standard EfficientNet).  We
-        # therefore leave timm's default SiLU in place and do *not* call
-        # _patch_block_activations_to_relu below.
+        # chirp/models/efficientnet.py's OpSet.activation defaults to nn.relu
+        # in the open-source code, but the released checkpoints use SiLU in
+        # the MBConv blocks (verified by SavedModel parity), so timm's
+        # default activation is kept as-is.
 
         # Perch's stem uses padding='VALID' (no padding) -- see
         # chirp/models/efficientnet.py::Stem line ~176.  timm's tf_efficientnet
@@ -140,11 +139,17 @@ class EfficientNetBackbone(nn.Module):
         self._stage_cache: list[Tensor] = []
         self._stage_hooks: list[torch.utils.hooks.RemovableHandle] = []
         self._stages_enabled = False
+        # The hooks stay registered between calls; they only record while
+        # this is set (inside a want_stages=True forward).
+        self._capturing_stages = False
 
-        self.feature_info = self.encoder.feature_info
+        self.feature_info: list[dict[str, Any]] = cast(
+            list[dict[str, Any]], self.encoder.feature_info
+        )
 
     @property
     def embedding_dim(self) -> int:
+        """Size D of the pooled embedding."""
         return int(self.encoder.num_features)
 
     def _enable_stage_hooks(self) -> None:
@@ -156,9 +161,11 @@ class EfficientNetBackbone(nn.Module):
         self._stages_enabled = True
 
     def _stage_hook(self, _module: nn.Module, _inp, output: Tensor) -> None:
-        self._stage_cache.append(output)
+        if self._capturing_stages:
+            self._stage_cache.append(output)
 
     def remove_stage_hooks(self) -> None:
+        """Detach the per-stage forward hooks installed by ``want_stages=True``."""
         for h in self._stage_hooks:
             h.remove()
         self._stage_hooks.clear()
@@ -169,16 +176,27 @@ class EfficientNetBackbone(nn.Module):
         return self.encoder.forward_features(x)
 
     def forward_pooled(self, spatial: Tensor) -> Tensor:
+        """Global average pool: ``(B, D, H, W)`` -> ``(B, D)``."""
         return spatial.mean(dim=(-2, -1))
 
     def forward(self, x: Tensor, *, want_stages: bool = False) -> BackboneOutputs:
+        """Encode a ``(B, 1, T, F)`` spectrogram.
+
+        Args:
+          x: frontend output.
+          want_stages: also capture each EfficientNet stage's output.
+        """
         stages: list[Tensor]
         if want_stages:
             self._enable_stage_hooks()
             self._stage_cache = []
-            spatial = self.encoder.forward_features(x)
-            stages = self._stage_cache
-            self._stage_cache = []
+            self._capturing_stages = True
+            try:
+                spatial = self.encoder.forward_features(x)
+                stages = self._stage_cache
+            finally:
+                self._capturing_stages = False
+                self._stage_cache = []
         else:
             spatial = self.encoder.forward_features(x)
             stages = []

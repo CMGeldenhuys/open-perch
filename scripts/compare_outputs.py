@@ -38,7 +38,7 @@ from pathlib import Path
 # are visible BEFORE TensorFlow loads its CUDA bindings -- which means
 # *before* the Python interpreter imports TF.  If they're missing we
 # re-exec ourselves with them set, so users don't have to remember.
-_REEXEC_FLAG = "PERCH_TORCH_COMPARE_REEXEC"
+_REEXEC_FLAG = "OPEN_PERCH_COMPARE_REEXEC"
 _REQUIRED_ENV = {
     "TF_CUDNN_USE_AUTOTUNE": "0",
     "TF_GPU_ALLOCATOR": "cuda_malloc_async",
@@ -47,15 +47,15 @@ if not os.environ.get(_REEXEC_FLAG):
     new_env = {**os.environ, **_REQUIRED_ENV, _REEXEC_FLAG: "1"}
     os.execvpe(sys.executable, [sys.executable, *sys.argv], new_env)
 
-import numpy as np
-import torch
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
+from open_perch.audio import frame_audio, load_audio, normalize_audio  # noqa: E402
 from open_perch.checkpoints import load_perch  # noqa: E402
 from open_perch.config import perch_config  # noqa: E402
-
 
 # ---------------------------------------------------------------------------
 # Test audio
@@ -107,42 +107,22 @@ def chunk_to_window(audio: np.ndarray, window_samples: int) -> np.ndarray:
     return audio.reshape(n, k, window_samples).reshape(n * k, window_samples)
 
 
-def load_audio_file(path: Path, expected_sr: int, num_samples: int) -> np.ndarray:
-    """Load mono audio, resample to expected_sr, slice/pad to num_samples."""
+def load_audio_file(
+    path: Path, sample_rate: int, window_samples: int, max_windows: int
+) -> np.ndarray:
+    """Load ``path`` the way Perch's wrapper does and return model-ready windows.
+
+    First channel, polyphase resample to ``sample_rate``, hoplite framing
+    (centre-pad short clips, drop the trailing partial window) and per-window
+    peak normalisation -- see ``open_perch.audio``.  Returns at most
+    ``max_windows`` windows, ``(n, window_samples)`` float32.
+    """
     try:
-        import soundfile as sf
-    except ImportError:
-        try:
-            import torchaudio
-            wav, sr = torchaudio.load(str(path))
-            wav = wav.mean(dim=0).numpy()
-        except ImportError as e:
-            raise SystemExit(
-                "Need soundfile or torchaudio installed to load --audio."
-            ) from e
-    else:
-        wav, sr = sf.read(str(path), dtype="float32", always_2d=False)
-        if wav.ndim > 1:
-            wav = wav.mean(axis=1)
-
-    if sr != expected_sr:
-        # Quick polyphase resample via numpy/torch if torchaudio is around.
-        try:
-            import torchaudio.functional as TAF
-            wav_t = torch.from_numpy(wav).unsqueeze(0)
-            wav = TAF.resample(wav_t, sr, expected_sr).squeeze(0).numpy()
-        except ImportError as e:
-            raise SystemExit(
-                f"--audio sample rate {sr} != {expected_sr}; install torchaudio "
-                "to enable on-the-fly resampling."
-            ) from e
-
-    if wav.shape[0] >= num_samples:
-        wav = wav[:num_samples]
-    else:
-        pad = np.zeros(num_samples - wav.shape[0], dtype=wav.dtype)
-        wav = np.concatenate([wav, pad])
-    return wav[np.newaxis, :]
+        audio = load_audio(path, sample_rate)
+    except ImportError as e:
+        raise SystemExit("--audio needs soundfile: pip install 'open-perch[audio]'") from e
+    frames = normalize_audio(frame_audio(audio, window_samples, window_samples))
+    return frames[:max_windows].numpy()
 
 
 def parse_durations(s: str) -> list[int]:
@@ -310,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     tf_obj_keepalive, tf_sig = tf_load_sig(Path(args.tf_path))
     _ = tf_obj_keepalive  # tf_sig holds a weak ref to its owning SavedModel; keep it alive
     print(f"[compare] loading PT model from {args.pt_weights}")
-    pt_model = load_perch(args.version, weights_path=args.pt_weights).to(args.device)
+    pt_model = load_perch(args.version, weights=args.pt_weights).to(args.device)
     pt_model.eval()
 
     # (duration, key) -> (metrics, ok)
@@ -319,12 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     for duration in durations:
         print(f"\n[compare] === duration={duration}s ===")
         audio = synthesize_audio(duration, sample_rate)
+        chunks = chunk_to_window(audio, window_samples)
         if args.audio:
             extra = load_audio_file(
-                Path(args.audio), sample_rate, duration * sample_rate
+                Path(args.audio), sample_rate, window_samples, duration * sample_rate // window_samples
             )
-            audio = np.concatenate([audio, extra], axis=0)
-        chunks = chunk_to_window(audio, window_samples)
+            chunks = np.concatenate([chunks, extra], axis=0)
         print(
             f"[compare] {duration}s: {audio.shape[0]} source clips -> "
             f"{chunks.shape[0]} chunks of {window_samples} samples"

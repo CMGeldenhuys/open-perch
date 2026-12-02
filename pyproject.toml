@@ -1,11 +1,11 @@
 [project]
 name = "open-perch"
 dynamic = ["version"]
-description = "Faithful PyTorch reimplementation of Google's Perch v1/v2 and SurfPerch bioacoustic embedders (encoder + mel-spec frontend) for fine-tuning. Reimplementation; original weights belong to the Perch authors."
+description = "Unofficial PyTorch reimplementation of Google's Perch v1/v2 and SurfPerch bioacoustic embedders (encoder + mel-spec frontend) for fine-tuning. Not affiliated with or endorsed by Google; architecture and original weights are the Perch authors' work."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
-authors = [{ name = "CM Geldenhuys", email = "cmgeldenhuys@sun.ac.za" }]
+authors = [{ name = "Christiaan M. Geldenhuys", email = "cmgeldenhuys@sun.ac.za" }]
 keywords = [
     "bioacoustics",
     "birdsong",
@@ -38,6 +38,9 @@ dependencies = [
     "numpy>=1.24",
 ]
 
+[project.scripts]
+open-perch = "open_perch.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/CMGeldenhuys/open-perch"
 Repository = "https://github.com/CMGeldenhuys/open-perch"
@@ -50,8 +53,17 @@ conversion = [
     "huggingface-hub>=0.24",
     "kagglehub>=0.3",
 ]
+# Exact reference resampler (``resample(..., method="scipy")``).
+scipy = ["scipy>=1.10"]
+# File loading (``open_perch.load_audio``).
+audio = ["soundfile>=0.12"]
 test = [
     "pytest>=8.0",
+    "scipy>=1.10",
+    "soundfile>=0.12",
+    # Test-only: the tests reproduce perch-hoplite's librosa calls verbatim as
+    # the reference.  ``open_perch`` itself must never import librosa.
+    "librosa>=0.10",
 ]
 
 [build-system]
@@ -63,9 +75,29 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 source = "vcs"
 
+# Only v* tags are package versions: setuptools-scm's default tag regex would
+# read a weights release tag such as weights-v1 as version 1.  (Kept as the flat
+# git_describe_command: the newer scm.git.describe_command breaks setuptools-scm 8.)
+[tool.hatch.version.raw-options]
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/open_perch"]
 
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",  # long lines: no mass reformat; comments carry SavedModel op names
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Not pytest's default, which adds *_test.py: tests/smoke_test.py is a plain
+# script run against an installed wheel/sdist (see .github/workflows/test.yml).
+python_files = ["test_*.py"]
 addopts = "-ra"

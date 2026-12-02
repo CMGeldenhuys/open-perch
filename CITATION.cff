@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: >-
+  If you use open-perch, please cite the original Perch / SurfPerch paper for
+  the model you use (listed in the README's Attribution section). If you would
+  also like to acknowledge this project, please cite it as below, with the
+  version you used.
+title: "open-perch: a faithful PyTorch reimplementation of the Perch and SurfPerch bioacoustic encoders"
+type: software
+authors:
+  - family-names: Geldenhuys
+    given-names: Christiaan
+license: Apache-2.0
+repository-code: "https://github.com/CMGeldenhuys/open-perch"
+version: 0.1.0
+date-released: 2026-12-02
+abstract: >-
+  A faithful PyTorch reimplementation of the encoders of Google's Perch v1,
+  Perch v2 and SurfPerch bioacoustic models, with converted
+  weights and Perch-equivalent audio preprocessing. Not affiliated with or
+  endorsed by Google.
