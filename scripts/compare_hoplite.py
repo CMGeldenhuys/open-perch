@@ -187,7 +187,7 @@ def compare(npz: Path, wav_dir: Path, pt_weights: dict[str, str], wave_tol: floa
     rows = []
     ok = True
     for version, weights in pt_weights.items():
-        model = load_perch(version, weights_path=weights).to(device).eval()  # type: ignore[arg-type]
+        model = load_perch(version, weights=weights).to(device).eval()  # type: ignore[arg-type]
         window = model.cfg.frontend.num_samples
         for name in CLIPS:
             key = f"{version}/{name}"

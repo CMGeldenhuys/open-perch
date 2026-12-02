@@ -52,23 +52,33 @@ and the parity scripts, and only installed with `[conversion]`.
 Embeddings of a recording, in the same way Perch computes them:
 
 ```python
-from open_perch import load_audio, load_perch
+from open_perch import load_audio, perch_v2
 
-model = load_perch("v2", weights="DEFAULT")   # downloads the converted weights once
-audio = load_audio("recording.wav")           # (samples,) float32 at 32 kHz, first channel
-emb = model.embed_audio(audio, 32_000)        # (n_windows, 1536), one per 5 s window
+model = perch_v2(weights="DEFAULT")       # downloads the converted weights once
+audio = load_audio("recording.wav")       # (samples,) float32 at 32 kHz, first channel
+emb = model.embed_audio(audio, 32_000)    # (n_windows, 1536), one per 5 s window
 ```
 
-`weights="DEFAULT"` downloads the converted checkpoint for that version from
+`weights="DEFAULT"` downloads the converted checkpoint for that model from
 this repository's `weights-v1` GitHub release into torch.hub's cache
 (`~/.cache/torch/hub/checkpoints` by default) and checks it against the
-SHA-256 prefix in its file name. `"v1"` and `"surfperch"` work the same way
-(see [Models](#models)). To load a file you converted yourself, pass
-`weights_path="perch_v2.pt"` instead. With neither argument the model is
+SHA-256 prefix in its file name. `perch_v1` and `surfperch` work the same way
+(see [Models](#models)), and `load_perch("v2", weights="DEFAULT")` is
+equivalent to `perch_v2(weights="DEFAULT")`. Without `weights` the model is
 randomly initialised.
 
-`load_perch` returns the model in training mode, like any freshly built
-`nn.Module`. `embed_audio` (and `embed`) switch to eval mode and disable
+To load a file you converted yourself (see
+[Getting the weights yourself](#getting-the-weights-yourself)), pass its path
+as `weights`:
+
+```python
+from open_perch import load_perch
+
+model = load_perch(weights="perch_v2.pt")   # the version is read from the file
+```
+
+The builders and `load_perch` return the model in training mode, like any
+freshly built `nn.Module`. `embed_audio` (and `embed`) switch to eval mode and disable
 gradients for the call, then restore the previous mode; call `model.eval()`
 before calling `model(audio)` directly for inference.
 
@@ -81,8 +91,8 @@ import torch
 model = torch.hub.load("CMGeldenhuys/open-perch", "perch_v2", weights="DEFAULT")
 ```
 
-The entry points are `perch_v1`, `perch_v2` and `surfperch`; other keyword
-arguments go to `load_perch`.
+The entry points are the builders `perch_v1`, `perch_v2` and `surfperch`;
+their `weights` argument takes the same values as in the package.
 
 A longer walkthrough is in
 [`docs/getting-started.ipynb`](https://github.com/CMGeldenhuys/open-perch/blob/master/docs/getting-started.ipynb).
@@ -138,13 +148,15 @@ hops. Input must be mono, `(samples,)` or `(B, samples)`; a
 
 ## Fine-tuning
 
-`load_perch` returns an ordinary `nn.Module`. Preprocess in the data pipeline,
-then call the model on `(B, 160_000)` windows:
+The builders and `load_perch` return an ordinary `nn.Module`. Preprocess in
+the data pipeline, then call the model on `(B, 160_000)` windows:
 
 ```python
 import torch
 
-model = load_perch("v2", weights="DEFAULT").train()
+from open_perch import perch_v2
+
+model = perch_v2(weights="DEFAULT").train()
 optim = torch.optim.AdamW(model.parameters(), lr=1e-4)
 
 for audio, target in dataloader:        # audio: (B, 160_000) float32 at 32 kHz,
@@ -191,7 +203,8 @@ mel = frontend(audio)   # (B, 1, 500, 128): NCHW, ready for the backbone
 
 ## Models
 
-All three load through `load_perch(version, ...)` and take the same input,
+Each has a builder (`perch_v1`, `perch_v2`, `surfperch`) and also loads
+through `load_perch(version, ...)`. All three take the same input,
 `(B, 160_000)` at 32 kHz; they differ in backbone size and frontend parameters.
 
 | Version     | Backbone | Embedding | Mel bins | Freq range (Hz) | Magnitude scaling | Pretrained weights       |
@@ -201,8 +214,15 @@ All three load through `load_perch(version, ...)` and take the same input,
 | `surfperch` | B1       | 1280      | 128      | 50 – 16 000     | PCEN              | `PerchWeights.SURFPERCH` |
 
 `weights=` accepts `"DEFAULT"` (the weights for the requested version), a
-`PerchWeights` member or its name (`"V2"`). Each member's `.meta` records the
-Kaggle model it was converted from.
+`PerchWeights` member or its name (`"V2"`), or the path of a `.pt` file
+written by `open-perch convert`. Each member's `.meta` records the Kaggle
+model it was converted from. `load_perch` takes the version from the weights,
+so `load_perch(weights=PerchWeights.V2)` and `load_perch(weights="perch_v2.pt")`
+need no version; if you pass one as well, it must match. v1 and SurfPerch
+share an architecture, so the version of a local file comes from the metadata
+`open-perch convert` stores in it (`meta["version"]`), not from the tensors;
+a bare state_dict without that metadata needs the version:
+`load_perch("v1", weights="state_dict.pt")`.
 
 Frontend STFT parameters are shared across all three versions (32 kHz, 5 s
 windows, win=640, hop=320, n_fft=1024). The `FrontendConfig` carries a typed
@@ -240,7 +260,9 @@ open-perch convert --version v1 --source local \
 ```
 
 `--check-load` also loads the result into a `PerchModel` as a check. Then
-`load_perch("v2", weights_path="perch_v2.pt")`.
+load it with `load_perch(weights="perch_v2.pt")`, which reads the version from
+the file, or with the builder, `perch_v2(weights="perch_v2.pt")`, which also
+checks that the file holds v2 weights.
 
 To check converted weights against the original TF model, run
 `scripts/compare_outputs.py` from a clone of the repository (the scripts are
@@ -277,9 +299,9 @@ src/open_perch/
   backbone.py             # EfficientNetBackbone (timm tf_efficientnet_b{1,3})
   model.py                # PerchModel = frontend + backbone (+ preprocess / embed_audio)
   audio.py                # Perch-faithful load / resample / frame / normalise
-  checkpoints.py          # load_perch(...)
+  checkpoints.py          # load_perch(version, weights=...)
   weights.py              # PerchWeights: published converted weights (download + hash check)
-  hub.py                  # perch_v1 / perch_v2 / surfperch for torch.hub
+  hub.py                  # perch_v1 / perch_v2 / surfperch builders (also torch.hub's entry points)
   convert.py              # TF SavedModel -> PyTorch state_dict (`open-perch convert`)
   cli.py                  # the `open-perch` command
   __main__.py             # `python -m open_perch`

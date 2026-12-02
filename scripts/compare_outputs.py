@@ -290,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     tf_obj_keepalive, tf_sig = tf_load_sig(Path(args.tf_path))
     _ = tf_obj_keepalive  # tf_sig holds a weak ref to its owning SavedModel; keep it alive
     print(f"[compare] loading PT model from {args.pt_weights}")
-    pt_model = load_perch(args.version, weights_path=args.pt_weights).to(args.device)
+    pt_model = load_perch(args.version, weights=args.pt_weights).to(args.device)
     pt_model.eval()
 
     # (duration, key) -> (metrics, ok)

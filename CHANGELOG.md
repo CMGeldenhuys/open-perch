@@ -7,16 +7,22 @@ First PyPI release.
 ### Added
 
 - PyTorch ports of the Perch v1, Perch v2 and SurfPerch encoders and their
-  mel-spectrogram frontends (`PerchModel`, `load_perch`), plus a SavedModel
-  parity check (`scripts/compare_outputs.py`).
-- Pretrained weights: `load_perch(version, weights="DEFAULT")` downloads the
-  converted weights from the `weights-v1` GitHub release into torch.hub's
-  cache and checks them against the SHA-256 prefix in the file name.
-  `PerchWeights.V1` / `.V2` / `.SURFPERCH` (or their names) select weights
-  explicitly; `weights_path=` loads a local `.pt` file.
-  `scripts/prepare_weights_release.py` builds the release assets.
-- torch.hub entry points `perch_v1`, `perch_v2` and `surfperch`
-  (`hubconf.py`, `open_perch.hub`):
+  mel-spectrogram frontends (`PerchModel`), plus a SavedModel parity check
+  (`scripts/compare_outputs.py`).
+- torchvision-style model builders `perch_v1`, `perch_v2` and `surfperch`
+  (`perch_v2(weights="DEFAULT")`) and
+  `load_perch(version=None, *, weights=None, progress=True,
+  map_location="cpu", strict=True)`.
+- Pretrained weights: `weights="DEFAULT"` downloads the converted weights
+  from the `weights-v1` GitHub release into torch.hub's cache and checks them
+  against the SHA-256 prefix in the file name. `PerchWeights.V1` / `.V2` /
+  `.SURFPERCH` (or their names) select weights explicitly, and a path loads a
+  local `.pt` file from `open-perch convert`: `load_perch(weights="perch_v2.pt")`.
+  `load_perch` takes the version from the weights (`meta["version"]` for a
+  file) and raises if an explicit `version` disagrees; a bare state_dict
+  needs `version`. `scripts/prepare_weights_release.py` builds the release
+  assets.
+- torch.hub entry points: the same builders, through `hubconf.py`:
   `torch.hub.load("CMGeldenhuys/open-perch", "perch_v2", weights="DEFAULT")`.
 - `open-perch convert` (also `python -m open_perch convert`): the converter
   from the official TF SavedModels, formerly `scripts/convert_checkpoint.py`,

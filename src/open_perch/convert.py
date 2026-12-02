@@ -732,7 +732,8 @@ def save_checkpoint(
     state_dict: dict[str, torch.Tensor], meta: dict[str, Any], out: str | Path
 ) -> Path:
     """Write ``{"state_dict": ..., "meta": ...}`` to ``out``, the format
-    :func:`open_perch.load_perch` reads (``weights_path=``)."""
+    :func:`open_perch.load_perch` reads (``load_perch(weights=out)``), which
+    takes the version from ``meta["version"]``."""
     out_path = Path(out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": state_dict, "meta": meta}, out_path)
@@ -776,7 +777,7 @@ def run(args: argparse.Namespace) -> int:
     if args.check_load:
         from open_perch.checkpoints import load_perch
 
-        model = load_perch(args.version, weights_path=out_path)
+        model = load_perch(args.version, weights=out_path)
         print(f"[convert] load OK; embedding_dim={model.embedding_dim}")
     print(json.dumps(meta, indent=2))
     return 0

@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Convert an official Perch SavedModel to PyTorch weights (needs [conversion]).",
         description=(
             "Convert an official Perch SavedModel to a .pt file for "
-            "open_perch.load_perch(..., weights_path=...).  Needs the [conversion] extra: "
+            "open_perch.load_perch(weights=...).  Needs the [conversion] extra: "
             "pip install 'open-perch[conversion]'."
         ),
     )
