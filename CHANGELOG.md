@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 — unreleased
+## 0.1.1 — 2026-12-02
 
 Usability fixes from a blind test of the 0.1.0 README.
 
