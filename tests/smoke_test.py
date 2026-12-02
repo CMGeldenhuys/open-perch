@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from importlib.metadata import version
 from pathlib import Path
 
@@ -49,13 +50,21 @@ assert (PACKAGE_DIR / "py.typed").is_file(), f"py.typed missing from {PACKAGE_DI
 
 # Every published architecture builds and embeds (random init: no download).
 torch.manual_seed(0)
-for v in ("v1", "v2", "surfperch"):
-    model = open_perch.load_perch(v)
+for builder in (open_perch.perch_v1, open_perch.perch_v2, open_perch.surfperch):
+    v = builder.__name__
+    model = builder()
     emb = model.embed_audio(torch.randn(3 * 16_000), 16_000)
     expected = (1, model.embedding_dim)
     assert tuple(emb.shape) == expected, f"{v}: embedding shape {tuple(emb.shape)} != {expected}"
     assert torch.isfinite(emb).all(), f"{v}: non-finite embedding"
-    print(f"load_perch({v!r}).embed_audio -> {tuple(emb.shape)}")
+    print(f"{v}().embed_audio -> {tuple(emb.shape)}")
+
+# A local checkpoint in the `open-perch convert` format names its own version.
+with tempfile.TemporaryDirectory() as tmp:
+    ckpt = Path(tmp) / "surfperch.pt"
+    torch.save({"state_dict": model.state_dict(), "meta": {"version": "surfperch"}}, ckpt)
+    assert open_perch.load_perch(weights=ckpt).cfg.version == "surfperch"
+    print("load_perch(weights=<surfperch .pt>) -> surfperch")
 
 # The console script is installed next to the interpreter and works without TensorFlow.
 exe = Path(sys.executable).parent / ("open-perch.exe" if sys.platform == "win32" else "open-perch")

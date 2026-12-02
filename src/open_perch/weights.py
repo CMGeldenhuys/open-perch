@@ -12,9 +12,10 @@ attribution section.
 
 Example::
 
-    from open_perch import load_perch, PerchWeights
+    from open_perch import load_perch, perch_v2, PerchWeights
 
-    model = load_perch("v2", weights="DEFAULT")          # = PerchWeights.V2
+    model = perch_v2(weights="DEFAULT")                  # = PerchWeights.V2
+    model = load_perch("v2", weights="DEFAULT")          # the same
     model = load_perch(weights=PerchWeights.V1)          # version from the weights
 """
 
@@ -77,7 +78,7 @@ class PerchWeights(Enum):
 
     Pass a member, its name (``"V2"``) or ``"DEFAULT"`` (the member for the
     requested version) as ``weights=`` to :func:`~open_perch.load_perch` or a
-    builder such as :func:`~open_perch.hub.perch_v2`.  ``load_perch`` also
+    builder such as :func:`~open_perch.perch_v2`.  ``load_perch`` also
     takes a local ``.pt`` path there.
     """
 

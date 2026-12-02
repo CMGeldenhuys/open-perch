@@ -14,8 +14,15 @@ from pathlib import Path
 import pytest
 import torch
 
-from open_perch import PerchModel, PerchWeights, Weights, load_perch, perch_config
-from open_perch.hub import perch_v1, perch_v2
+from open_perch import (
+    PerchModel,
+    PerchWeights,
+    Weights,
+    load_perch,
+    perch_config,
+    perch_v1,
+    perch_v2,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -163,6 +170,15 @@ def test_load_perch_random_init_needs_a_version() -> None:
     with pytest.raises(ValueError, match="version"):
         load_perch()
     assert load_perch("v1").cfg.version == "v1"
+
+
+def test_builders_are_exported_at_the_top_level() -> None:
+    import open_perch
+    from open_perch import perch_v1, perch_v2, surfperch
+
+    for builder in (perch_v1, perch_v2, surfperch):
+        assert builder.__name__ in open_perch.__all__
+    assert surfperch().cfg.version == "surfperch"
 
 
 @pytest.mark.parametrize("entry", ["perch_v1", "perch_v2", "surfperch"])
