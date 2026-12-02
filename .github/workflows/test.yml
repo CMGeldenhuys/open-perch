@@ -15,7 +15,7 @@ jobs:
       matrix:
         python-version: ["3.10", "3.13"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.1 # immutable release: the tag cannot be moved
@@ -49,7 +49,7 @@ jobs:
       # PyPI whenever PyPI is a version ahead.
       CPU_INDEX: https://download.pytorch.org/whl/cpu
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # hatch-vcs derives the version from git history
 
