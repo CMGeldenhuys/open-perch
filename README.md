@@ -335,7 +335,7 @@ or retraction of a publication; see sections 7 and 8 of the
 [Apache License 2.0](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
 
 When you publish results obtained with open-perch, please cite the original
-Perch / SurfPerch papers (see [Attribution](#attribution)), state that you used
+Perch / SurfPerch papers (see [Citation](#citation)), state that you used
 this unofficial port and give its version (`open_perch.__version__`). Please
 report suspected discrepancies with the official models as
 [issues](https://github.com/CMGeldenhuys/open-perch/issues).
@@ -374,3 +374,65 @@ state_dicts (tensors renamed and their axes permuted; values unchanged). See
 ## Licence
 
 Apache-2.0, matching upstream Perch. See [LICENSE](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
+
+## Citation
+
+If you use open-perch in your work, please cite the original work behind the
+model you use:
+
+```bibtex
+@article{ghani2023global,
+  author  = {Ghani, Burooj and Denton, Tom and Kahl, Stefan and Klinck, Holger},
+  title   = {Global birdsong embeddings enable superior transfer learning for
+             bioacoustic classification},
+  journal = {Scientific Reports},
+  volume  = {13},
+  pages   = {22876},
+  year    = {2023},
+  doi     = {10.1038/s41598-023-49989-z}
+}
+
+@misc{vanmerrienboer2025perch,
+  author        = {van Merri{\"e}nboer, Bart and Dumoulin, Vincent and Hamer, Jenny
+                   and Harrell, Lauren and Burns, Andrea and Denton, Tom},
+  title         = {Perch 2.0: The Bittern Lesson for Bioacoustics},
+  year          = {2025},
+  eprint        = {2508.04665},
+  archivePrefix = {arXiv},
+  doi           = {10.48550/arXiv.2508.04665}
+}
+
+@article{williams2025using,
+  author  = {Williams, Ben and van Merri{\"e}nboer, Bart and Dumoulin, Vincent
+             and Hamer, Jenny and Fleishman, Abram B. and McKown, Matthew
+             and Munger, Jill and Rice, Aaron N. and Lillis, Ashlee
+             and White, Clemency and Hobbs, Catherine and Razak, Tries
+             and Curnick, David and Jones, Kate E. and Denton, Tom},
+  title   = {Using tropical reef, bird and unrelated sounds for superior
+             transfer learning in marine bioacoustics},
+  journal = {Philosophical Transactions of the Royal Society B: Biological Sciences},
+  volume  = {380},
+  number  = {1928},
+  pages   = {20240280},
+  year    = {2025},
+  doi     = {10.1098/rstb.2024.0280}
+}
+```
+
+If you would also like to acknowledge this port, please cite it as follows,
+with the version you used:
+
+> Geldenhuys, C. M. (2026). *open-perch: an unofficial PyTorch port of the
+> Perch and SurfPerch bioacoustic encoders* (Version 0.1.0) [Computer
+> software]. https://github.com/CMGeldenhuys/open-perch
+
+```bibtex
+@software{geldenhuys2026openperch,
+  author  = {Geldenhuys, Christiaan},
+  title   = {open-perch: an unofficial PyTorch port of the Perch and SurfPerch
+             bioacoustic encoders},
+  year    = {2026},
+  version = {0.1.0},
+  url     = {https://github.com/CMGeldenhuys/open-perch}
+}
+```
