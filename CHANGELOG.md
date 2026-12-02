@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- README: separate CPU-only and CUDA (`cu132`) install instructions, a `uv add`
+  setup with the PyTorch index in `pyproject.toml` (replacing the
+  `uv pip install` note), and notes from a second blind test: where the
+  weights are cached (`TORCH_HOME`), `torchaudio.load`'s `(channels, samples)`
+  layout, the dropped trailing window, and that GPU use needs a CUDA build of
+  torch.
+
 ## 0.1.1 — 2026-12-02
 
 Usability fixes from a blind test of the 0.1.0 README.
