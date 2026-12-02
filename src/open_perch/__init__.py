@@ -17,9 +17,10 @@ weights), :meth:`PerchModel.embed_audio` / :meth:`PerchModel.preprocess`
 at 32 kHz, for training) and :mod:`open_perch.audio`.
 
 Original Perch authors:
-  v1: Hamer et al. 2023 (Sci Rep)
+  v1: Ghani et al. 2023 (Sci Rep 13, 22876; doi:10.1038/s41598-023-49989-z)
   v2: van Merrienboer et al. 2025 (arXiv:2508.04665)
-  SurfPerch: Williams et al. 2024 (arXiv:2404.16436)
+  SurfPerch: Williams et al. 2025 (Phil Trans R Soc B 380, 20240280;
+    doi:10.1098/rstb.2024.0280)
 
 Source: https://github.com/google-research/perch (Apache-2.0).
 This package ports the encoder + mel-spec frontend so the model can be

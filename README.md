@@ -315,12 +315,15 @@ tests/
 ## Use in research
 
 open-perch is provided "as is", without warranties or conditions of any kind,
-and without any guarantee that it reproduces the official Perch or SurfPerch
-models. The agreement with the official models reported in this repository was
-measured on particular inputs, with particular software versions. It does not
-guarantee that results obtained with open-perch will match the official models
-on other data, hardware or software. The port, the converted weights and the
-preprocessing may contain errors, including errors that change results.
+and without any guarantee that it exactly reproduces the official Perch or
+SurfPerch models. The port, the converted weights and the audio preprocessing
+follow the official models as faithfully as we have been able to make them,
+and the agreement reported in this repository was measured on particular
+inputs with particular software versions. Embeddings, and the performance of
+models built on them, can be sensitive to small differences in audio
+preprocessing, numerical precision, hardware and software versions. Results
+obtained with open-perch may therefore differ from those obtained with the
+official models.
 
 If you use open-perch in research or in any other work, you are solely
 responsible for validating its outputs for your purpose and for the
@@ -332,7 +335,7 @@ or retraction of a publication; see sections 7 and 8 of the
 [Apache License 2.0](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
 
 When you publish results obtained with open-perch, please cite the original
-Perch / SurfPerch papers (see [Attribution](#attribution)), state that you used
+Perch / SurfPerch papers (see [Citation](#citation)), state that you used
 this unofficial port and give its version (`open_perch.__version__`). Please
 report suspected discrepancies with the official models as
 [issues](https://github.com/CMGeldenhuys/open-perch/issues).
@@ -344,14 +347,16 @@ are the work of the Perch / SurfPerch authors and are released by Google under
 the Apache License 2.0. The converted weights published with open-perch are
 derived from those weights and are distributed under the same licence.
 
-* **Perch v1**: Hamer et al. 2023, [*Global birdsong embeddings enable
-  superior transfer learning for bioacoustic classification*](https://www.nature.com/articles/s41598-023-49989-z),
-  Scientific Reports.
+* **Perch v1**: Ghani et al. 2023, [*Global birdsong embeddings enable
+  superior transfer learning for bioacoustic classification*](https://doi.org/10.1038/s41598-023-49989-z),
+  Scientific Reports 13, 22876.
 * **Perch v2**: van Merriënboer et al. 2025,
   [*Perch 2.0: The Bittern Lesson for Bioacoustics*](https://arxiv.org/abs/2508.04665).
-* **SurfPerch**: Williams et al. 2024,
-  [*Leveraging tropical reef, bird and unrelated sounds for superior
-  transfer learning in marine bioacoustics*](https://arxiv.org/abs/2404.16436).
+* **SurfPerch**: Williams et al. 2025,
+  [*Using tropical reef, bird and unrelated sounds for superior transfer
+  learning in marine bioacoustics*](https://doi.org/10.1098/rstb.2024.0280),
+  Philosophical Transactions of the Royal Society B 380, 20240280
+  (preprint: [arXiv:2404.16436](https://arxiv.org/abs/2404.16436)).
 * Original code: <https://github.com/google-research/perch> (Apache-2.0).
 * Inference tooling: <https://github.com/google-research/perch-hoplite>.
 * HF mirror used by the converter: <https://huggingface.co/cgeorgiaw/Perch>.
@@ -369,3 +374,65 @@ state_dicts (tensors renamed and their axes permuted; values unchanged). See
 ## Licence
 
 Apache-2.0, matching upstream Perch. See [LICENSE](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE).
+
+## Citation
+
+If you use open-perch in your work, please cite the original work behind the
+model you use:
+
+```bibtex
+@article{ghani2023global,
+  author  = {Ghani, Burooj and Denton, Tom and Kahl, Stefan and Klinck, Holger},
+  title   = {Global birdsong embeddings enable superior transfer learning for
+             bioacoustic classification},
+  journal = {Scientific Reports},
+  volume  = {13},
+  pages   = {22876},
+  year    = {2023},
+  doi     = {10.1038/s41598-023-49989-z}
+}
+
+@misc{vanmerrienboer2025perch,
+  author        = {van Merri{\"e}nboer, Bart and Dumoulin, Vincent and Hamer, Jenny
+                   and Harrell, Lauren and Burns, Andrea and Denton, Tom},
+  title         = {Perch 2.0: The Bittern Lesson for Bioacoustics},
+  year          = {2025},
+  eprint        = {2508.04665},
+  archivePrefix = {arXiv},
+  doi           = {10.48550/arXiv.2508.04665}
+}
+
+@article{williams2025using,
+  author  = {Williams, Ben and van Merri{\"e}nboer, Bart and Dumoulin, Vincent
+             and Hamer, Jenny and Fleishman, Abram B. and McKown, Matthew
+             and Munger, Jill and Rice, Aaron N. and Lillis, Ashlee
+             and White, Clemency and Hobbs, Catherine and Razak, Tries
+             and Curnick, David and Jones, Kate E. and Denton, Tom},
+  title   = {Using tropical reef, bird and unrelated sounds for superior
+             transfer learning in marine bioacoustics},
+  journal = {Philosophical Transactions of the Royal Society B: Biological Sciences},
+  volume  = {380},
+  number  = {1928},
+  pages   = {20240280},
+  year    = {2025},
+  doi     = {10.1098/rstb.2024.0280}
+}
+```
+
+If you would also like to acknowledge this port, please cite it as follows,
+with the version you used:
+
+> Geldenhuys, C. M. (2026). *open-perch: an unofficial PyTorch port of the
+> Perch and SurfPerch bioacoustic encoders* (Version 0.1.0) [Computer
+> software]. https://github.com/CMGeldenhuys/open-perch
+
+```bibtex
+@software{geldenhuys2026openperch,
+  author  = {Geldenhuys, Christiaan},
+  title   = {open-perch: an unofficial PyTorch port of the Perch and SurfPerch
+             bioacoustic encoders},
+  year    = {2026},
+  version = {0.1.0},
+  url     = {https://github.com/CMGeldenhuys/open-perch}
+}
+```
