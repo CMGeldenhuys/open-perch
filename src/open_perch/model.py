@@ -62,6 +62,30 @@ def _input_dtype_on(device: torch.device, dtype: torch.dtype) -> torch.dtype:
     return dtype
 
 
+# Most channels a (samples, channels) array is assumed to have; see _audio_input.
+_MAX_CHANNELS = 8
+
+
+def _audio_input(audio: Tensor) -> Tensor:
+    """Check audio entering :meth:`PerchModel.preprocess` or
+    :meth:`PerchModel.embed_audio` and return it as a tensor.
+
+    Raises:
+      ValueError: ``audio`` looks like ``(samples, channels)`` audio, the
+        layout ``soundfile.read`` returns: its last dimension is at most
+        ``_MAX_CHANNELS`` and smaller than the one before it.  Read as
+        ``(B, samples)`` it would be many clips of a few samples each.
+    """
+    if audio.ndim >= 2 and audio.shape[-1] <= _MAX_CHANNELS and audio.shape[-1] < audio.shape[-2]:
+        raise ValueError(
+            f"audio of shape {tuple(audio.shape)} looks like (samples, channels) "
+            "audio, e.g. from soundfile.read; the model takes mono (samples,) or "
+            "(B, samples). Take one channel with audio[:, 0] (Perch uses the first "
+            "channel), or load the file with open_perch.load_audio."
+        )
+    return audio
+
+
 @contextmanager
 def _eval_mode(module: nn.Module) -> Iterator[None]:
     """Put ``module`` in eval mode, then restore every submodule's own flag.
@@ -189,7 +213,9 @@ class PerchModel(nn.Module):
         to ``target_peak``.
 
         Args:
-          audio: ``(samples,)`` or ``(B, samples)`` mono audio.
+          audio: ``(samples,)`` or ``(B, samples)`` mono audio.  Not
+            ``(samples, channels)``, the layout ``soundfile.read`` returns:
+            take one channel first, e.g. ``audio[:, 0]``.
           sample_rate: sample rate of ``audio`` in Hz.
           resample_method: see :func:`open_perch.audio.resample`.
           hop_seconds: hop between windows; defaults to the window length
@@ -198,7 +224,13 @@ class PerchModel(nn.Module):
 
         Returns:
           ``(..., n_windows, num_samples)`` on ``audio``'s device.
+
+        Raises:
+          ValueError: ``audio`` is not 1-D or 2-D, or looks like
+            ``(samples, channels)`` (a last dimension of at most 8 that is
+            smaller than the one before it).
         """
+        audio = _audio_input(audio)
         frames = self._frames(audio, sample_rate, resample_method, hop_seconds)
         return normalize_audio(frames, target_peak)
 
@@ -243,7 +275,9 @@ class PerchModel(nn.Module):
         overlapping hops.
 
         Args:
-          audio: ``(samples,)`` or ``(B, samples)`` mono audio.
+          audio: ``(samples,)`` or ``(B, samples)`` mono audio.  Not
+            ``(samples, channels)``, the layout ``soundfile.read`` returns:
+            take one channel first, e.g. ``audio[:, 0]``.
           sample_rate: sample rate of ``audio`` in Hz.
           resample_method: see :func:`open_perch.audio.resample`.
           hop_seconds: hop between windows; defaults to the window length
@@ -253,7 +287,13 @@ class PerchModel(nn.Module):
 
         Returns:
           ``(n_windows, D)`` or ``(B, n_windows, D)`` embeddings.
+
+        Raises:
+          ValueError: ``audio`` is not 1-D or 2-D, or looks like
+            ``(samples, channels)`` (see :meth:`preprocess`), or
+            ``batch_size`` is not positive.
         """
+        audio = _audio_input(audio)
         device = self.frontend.window.device
         # Unnormalised windows, usually a view: with overlapping hops a copy of
         # every window can be many times the recording, so windows are only

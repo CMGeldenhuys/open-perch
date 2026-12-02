@@ -95,6 +95,26 @@ def test_preprocess_rejects_bad_shapes(v1_model: PerchModel) -> None:
         v1_model.preprocess(torch.zeros(2, 2, 100), 32_000)
 
 
+@pytest.mark.parametrize("method", ["preprocess", "embed_audio"])
+def test_samples_channels_layout_is_rejected(v1_model: PerchModel, method: str) -> None:
+    """``soundfile.read`` gives stereo as ``(samples, channels)``; read as a
+    batch that is thousands of 2-sample clips (and an out-of-memory error)."""
+    stereo = torch.randn(16_000, 2)
+    with pytest.raises(ValueError, match=r"\(samples, channels\)") as info:
+        getattr(v1_model, method)(stereo, 16_000)
+    message = str(info.value)
+    assert "soundfile.read" in message
+    assert "audio[:, 0]" in message
+    assert "load_audio" in message
+
+
+def test_short_batch_of_clips_is_not_mistaken_for_channels(v1_model: PerchModel) -> None:
+    """A ``(B, samples)`` batch with few clips is still a batch."""
+    batch = torch.randn(2, 16_000)
+    assert v1_model.preprocess(batch, 16_000).shape == (2, 1, v1_model.cfg.frontend.num_samples)
+    assert v1_model.embed_audio(batch, 16_000).shape == (2, 1, v1_model.embedding_dim)
+
+
 # NOTE: a randomly initialised backbone maps every input to a near-constant
 # ~1e-7 embedding, so invariance checks on embeddings would pass vacuously.
 # They are made on the preprocessed windows and the frontend spectrogram
