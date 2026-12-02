@@ -12,6 +12,7 @@ authors:
 license: Apache-2.0
 repository-code: "https://github.com/CMGeldenhuys/open-perch"
 version: 0.1.0
+date-released: 2026-12-02
 abstract: >-
   A faithful PyTorch reimplementation of the encoders of Google's Perch v1,
   Perch v2 and SurfPerch bioacoustic models, with converted

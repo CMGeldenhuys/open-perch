@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/open-perch-banner.svg" alt="open-perch" width="100%">
+  <img src="https://raw.githubusercontent.com/CMGeldenhuys/open-perch/master/docs/assets/open-perch-banner.svg" alt="open-perch" width="100%">
 </p>
 
 # open-perch
