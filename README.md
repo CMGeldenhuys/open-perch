@@ -316,7 +316,9 @@ tests/
 This is a *reimplementation*. The model architecture and all released weights,
 including the converted weights downloaded by `weights="DEFAULT"`, are the
 work of the Perch / SurfPerch authors and are distributed under the Apache 2.0
-licence.
+licence. The code and the converted weights are provided "as is", without
+warranties or conditions of any kind; see sections 7 and 8 of the
+[licence](LICENSE).
 
 * **Perch v1**: Hamer et al. 2023, [*Global birdsong embeddings enable
   superior transfer learning for bioacoustic classification*](https://www.nature.com/articles/s41598-023-49989-z),
