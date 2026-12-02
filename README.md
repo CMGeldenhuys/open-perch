@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/open-perch-banner.svg" alt="open-perch" width="100%">
+</p>
+
 # open-perch
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/CMGeldenhuys/open-perch/blob/master/LICENSE)
