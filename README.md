@@ -344,14 +344,16 @@ are the work of the Perch / SurfPerch authors and are released by Google under
 the Apache License 2.0. The converted weights published with open-perch are
 derived from those weights and are distributed under the same licence.
 
-* **Perch v1**: Hamer et al. 2023, [*Global birdsong embeddings enable
-  superior transfer learning for bioacoustic classification*](https://www.nature.com/articles/s41598-023-49989-z),
-  Scientific Reports.
+* **Perch v1**: Ghani et al. 2023, [*Global birdsong embeddings enable
+  superior transfer learning for bioacoustic classification*](https://doi.org/10.1038/s41598-023-49989-z),
+  Scientific Reports 13, 22876.
 * **Perch v2**: van Merriënboer et al. 2025,
   [*Perch 2.0: The Bittern Lesson for Bioacoustics*](https://arxiv.org/abs/2508.04665).
-* **SurfPerch**: Williams et al. 2024,
-  [*Leveraging tropical reef, bird and unrelated sounds for superior
-  transfer learning in marine bioacoustics*](https://arxiv.org/abs/2404.16436).
+* **SurfPerch**: Williams et al. 2025,
+  [*Using tropical reef, bird and unrelated sounds for superior transfer
+  learning in marine bioacoustics*](https://doi.org/10.1098/rstb.2024.0280),
+  Philosophical Transactions of the Royal Society B 380, 20240280
+  (preprint: [arXiv:2404.16436](https://arxiv.org/abs/2404.16436)).
 * Original code: <https://github.com/google-research/perch> (Apache-2.0).
 * Inference tooling: <https://github.com/google-research/perch-hoplite>.
 * HF mirror used by the converter: <https://huggingface.co/cgeorgiaw/Perch>.
