@@ -315,12 +315,15 @@ tests/
 ## Use in research
 
 open-perch is provided "as is", without warranties or conditions of any kind,
-and without any guarantee that it reproduces the official Perch or SurfPerch
-models. The agreement with the official models reported in this repository was
-measured on particular inputs, with particular software versions. It does not
-guarantee that results obtained with open-perch will match the official models
-on other data, hardware or software. The port, the converted weights and the
-preprocessing may contain errors, including errors that change results.
+and without any guarantee that it exactly reproduces the official Perch or
+SurfPerch models. The port, the converted weights and the audio preprocessing
+follow the official models as faithfully as we have been able to make them,
+and the agreement reported in this repository was measured on particular
+inputs with particular software versions. Embeddings, and the performance of
+models built on them, can be sensitive to small differences in audio
+preprocessing, numerical precision, hardware and software versions. Results
+obtained with open-perch may therefore differ from those obtained with the
+official models.
 
 If you use open-perch in research or in any other work, you are solely
 responsible for validating its outputs for your purpose and for the
