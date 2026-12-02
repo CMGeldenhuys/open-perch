@@ -43,9 +43,9 @@ jobs:
           echo "Resolved channel=${CHANNEL} version=${VERSION}"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v10.4.1 # immutable release: the tag cannot be moved
         with:
-          enable-cache: true
+          enable-cache: auto # off for tag pushes and other sensitive events (setup-uv v10)
 
       - name: Build
         env:
