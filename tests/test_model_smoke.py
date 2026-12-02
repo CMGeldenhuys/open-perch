@@ -99,8 +99,10 @@ def test_preprocess_rejects_bad_shapes(v1_model: PerchModel) -> None:
 @pytest.mark.parametrize("method", ["preprocess", "embed_audio"])
 def test_samples_channels_layout_is_rejected(v1_model: PerchModel, method: str) -> None:
     """``soundfile.read`` gives stereo as ``(samples, channels)``; read as a
-    batch that is thousands of 2-sample clips (and an out-of-memory error)."""
-    stereo = torch.randn(16_000, 2)
+    batch that is thousands of 2-sample clips (and an out-of-memory error).
+    Kept short so that, if the check breaks, the test fails fast instead of
+    trying to allocate gigabytes."""
+    stereo = torch.randn(100, 2)
     with pytest.raises(ValueError, match=r"\(samples, channels\)") as info:
         getattr(v1_model, method)(stereo, 16_000)
     message = str(info.value)
@@ -157,7 +159,7 @@ def test_audio_that_is_neither_tensor_nor_ndarray_is_rejected(
 
 def test_numpy_samples_channels_layout_is_rejected(v1_model: PerchModel) -> None:
     with pytest.raises(ValueError, match=r"\(samples, channels\)"):
-        v1_model.embed_audio(np.zeros((16_000, 2)), 16_000)
+        v1_model.embed_audio(np.zeros((100, 2)), 16_000)
 
 
 # NOTE: a randomly initialised backbone maps every input to a near-constant
